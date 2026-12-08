@@ -10,7 +10,7 @@ import {
   Max,
   IsPositive,
 } from "class-validator";
-import { Type } from "class-transformer";
+import { Type, Transform } from "class-transformer";
 
 // ─── Category ────────────────────────────────────────────────────────────────
 
@@ -218,6 +218,58 @@ export class ProductQueryDto {
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
   @IsInt()
+  @Type(() => Number)
+  limit?: number;
+}
+
+// ─── Vendor "my products" query ──────────────────────────────────────────────
+
+export class VendorProductQueryDto {
+  @ApiPropertyOptional({
+    description: "Search by product name, description, tags or category name",
+  })
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  categoryId?: number;
+
+  @ApiPropertyOptional({ description: "Filter by active status" })
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) =>
+    value === "true" ? true : value === "false" ? false : value,
+  )
+  isActive?: boolean;
+
+  @ApiPropertyOptional({ description: "Minimum base price" })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  minPrice?: number;
+
+  @ApiPropertyOptional({ description: "Maximum base price" })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  maxPrice?: number;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 20 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100)
   @Type(() => Number)
   limit?: number;
 }

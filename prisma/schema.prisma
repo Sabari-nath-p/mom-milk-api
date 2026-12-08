@@ -598,7 +598,7 @@ model EcomOrder {
 
   status        EcomOrderStatus @default(PENDING)
   totalAmount   Float
-  notes         String?
+  notes         String?         @db.Text // JSON: customer notes + tracking history
 
   // Shipping address snapshot at time of order
   shippingName    String?

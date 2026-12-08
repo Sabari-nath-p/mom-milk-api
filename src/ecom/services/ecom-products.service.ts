@@ -14,6 +14,7 @@ import {
   UpdateVariantDto,
   CreateCategoryDto,
   UpdateCategoryDto,
+  VendorProductQueryDto,
 } from "../dto/product.dto";
 import { VendorService } from "./vendor.service";
 
@@ -251,20 +252,53 @@ export class EcomProductsService {
 
   // ─── Vendor's own products ────────────────────────────────────────────────
 
-  async getMyProducts(userId: number, page = 1, limit = 20) {
+  async getMyProducts(userId: number, query: VendorProductQueryDto = {}) {
     const vendor = await this.vendorService.getVendorByUserId(userId);
     if (!vendor) throw new NotFoundException("Vendor profile not found");
+
+    const {
+      search,
+      categoryId,
+      isActive,
+      minPrice,
+      maxPrice,
+      page = 1,
+      limit = 20,
+    } = query;
+    const term = search?.trim();
+
+    const where: any = {
+      vendorId: vendor.id,
+      ...(categoryId && { categoryId }),
+      ...(isActive !== undefined && { isActive }),
+      ...(minPrice !== undefined || maxPrice !== undefined
+        ? {
+            basePrice: {
+              ...(minPrice !== undefined && { gte: minPrice }),
+              ...(maxPrice !== undefined && { lte: maxPrice }),
+            },
+          }
+        : {}),
+      ...(term && {
+        OR: [
+          { name: { contains: term } },
+          { description: { contains: term } },
+          { tags: { contains: term } },
+          { category: { name: { contains: term } } },
+        ],
+      }),
+    };
 
     const skip = (page - 1) * limit;
     const [products, total] = await Promise.all([
       this.prisma.ecomProduct.findMany({
-        where: { vendorId: vendor.id },
+        where,
         skip,
         take: limit,
         include: PRODUCT_INCLUDE,
         orderBy: { createdAt: "desc" },
       }),
-      this.prisma.ecomProduct.count({ where: { vendorId: vendor.id } }),
+      this.prisma.ecomProduct.count({ where }),
     ]);
 
     return {

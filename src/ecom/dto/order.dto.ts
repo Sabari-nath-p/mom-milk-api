@@ -6,14 +6,19 @@ import {
   IsDateString,
   IsInt,
   Min,
+  MaxLength,
 } from "class-validator";
 import { Type } from "class-transformer";
 import { EcomOrderStatus } from "@prisma/client";
 
 export class PlaceOrderDto {
-  @ApiPropertyOptional({ description: "Order notes or special instructions" })
+  @ApiPropertyOptional({
+    description: "Order notes or special instructions",
+    maxLength: 1000,
+  })
   @IsOptional()
   @IsString()
+  @MaxLength(1000)
   notes?: string;
 
   @ApiPropertyOptional({ description: "Recipient name for shipping" })

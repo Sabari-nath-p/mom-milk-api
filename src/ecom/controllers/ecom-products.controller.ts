@@ -95,17 +95,7 @@ export class EcomProductsController {
 
   // ─── Vendor Products (Auth required) ─────────────────────────────────────
 
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Get("vendor/my-products")
-  @ApiOperation({ summary: "[Vendor] Get my products" })
-  getMyProducts(
-    @Request() req,
-    @Query("page") page?: number,
-    @Query("limit") limit?: number,
-  ) {
-    return this.productsService.getMyProducts(req.user.id, page, limit);
-  }
+  // GET /ecom/vendor/my-products lives in VendorController (route order).
 
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

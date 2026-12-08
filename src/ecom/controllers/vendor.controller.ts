@@ -23,6 +23,7 @@ import { VendorGuard } from "../../auth/guards/vendor.guard";
 import { VendorService } from "../services/vendor.service";
 import { AuthService } from "../../auth/auth.service";
 import { EcomOrdersService } from "../services/ecom-orders.service";
+import { EcomProductsService } from "../services/ecom-products.service";
 import {
   CreateVendorDto,
   UpdateVendorDto,
@@ -40,6 +41,7 @@ import {
   UpdateOrderTrackingDto,
   VendorOrderSummaryDto,
 } from "../dto/order.dto";
+import { VendorProductQueryDto } from "../dto/product.dto";
 import { OtpResponseDto } from "../../auth/dto/auth.dto";
 
 @ApiTags("E-Commerce / Vendor")
@@ -49,6 +51,7 @@ export class VendorController {
     private readonly vendorService: VendorService,
     private readonly authService: AuthService,
     private readonly ordersService: EcomOrdersService,
+    private readonly productsService: EcomProductsService,
   ) {}
 
   // ─── Vendor Registration & Authentication ───────────────────────────────────
@@ -237,6 +240,18 @@ export class VendorController {
       dto,
       false,
     );
+  }
+
+  // ─── Vendor Products ───────────────────────────────────────────────────────
+  // Must be declared before the ":vendorId" route, otherwise "my-products"
+  // is matched as a vendorId and rejected by ParseIntPipe.
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Get("my-products")
+  @ApiOperation({ summary: "[Vendor] Get my products" })
+  getMyProducts(@Request() req, @Query() query: VendorProductQueryDto) {
+    return this.productsService.getMyProducts(req.user.id, query);
   }
 
   // ─── Public Vendor Profile ──────────────────────────────────────────────────
