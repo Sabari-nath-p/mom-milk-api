@@ -29,7 +29,8 @@ import {
   UpdateVariantDto,
   CreateCategoryDto,
   UpdateCategoryDto,
-  ProductImageDto,
+  AddProductImagesDto,
+  AddVariantImagesDto,
 } from "../dto/product.dto";
 
 @ApiTags("E-Commerce / Products")
@@ -100,7 +101,11 @@ export class EcomProductsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @Post("products")
-  @ApiOperation({ summary: "[Vendor] Create a new product" })
+  @ApiOperation({
+    summary: "[Vendor] Create a new product",
+    description:
+      "Creates a new product with optional product-level images and variants (each variant also supports its own images array).",
+  })
   create(@Request() req, @Body() dto: CreateProductDto) {
     return this.productsService.create(req.user.id, dto);
   }
@@ -180,17 +185,37 @@ export class EcomProductsController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post("products/:id/variants/:variantId/images")
+  @ApiOperation({ summary: "[Vendor] Add images to a product variant" })
+  @ApiParam({ name: "id", type: Number })
+  @ApiParam({ name: "variantId", type: Number })
+  addVariantImages(
+    @Request() req,
+    @Param("id", ParseIntPipe) productId: number,
+    @Param("variantId", ParseIntPipe) variantId: number,
+    @Body() body: AddVariantImagesDto,
+  ) {
+    return this.productsService.addVariantImages(
+      req.user.id,
+      productId,
+      variantId,
+      body.images,
+    );
+  }
+
   // ─── Images ───────────────────────────────────────────────────────────────
 
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @Post("products/:id/images")
-  @ApiOperation({ summary: "[Vendor] Add images to a product" })
+  @ApiOperation({ summary: "[Vendor] Add images to a product (or specific variant via variantId)" })
   @ApiParam({ name: "id", type: Number })
   addImages(
     @Request() req,
     @Param("id", ParseIntPipe) productId: number,
-    @Body() body: { images: ProductImageDto[] },
+    @Body() body: AddProductImagesDto,
   ) {
     return this.productsService.addImages(req.user.id, productId, body.images);
   }

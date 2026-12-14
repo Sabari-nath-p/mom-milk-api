@@ -15,8 +15,14 @@ import {
   CreateCategoryDto,
   UpdateCategoryDto,
   VendorProductQueryDto,
+  ProductImageDto,
+  AddProductImageItemDto,
 } from "../dto/product.dto";
 import { VendorService } from "./vendor.service";
+
+const VARIANT_INCLUDE = {
+  images: { orderBy: { sortOrder: "asc" as const } },
+};
 
 const PRODUCT_INCLUDE = {
   vendor: {
@@ -29,8 +35,15 @@ const PRODUCT_INCLUDE = {
     },
   },
   category: { select: { id: true, name: true } },
-  images: { orderBy: { sortOrder: "asc" as const } },
-  variants: { where: { isActive: true }, orderBy: { id: "asc" as const } },
+  images: {
+    where: { variantId: null },
+    orderBy: { sortOrder: "asc" as const },
+  },
+  variants: {
+    where: { isActive: true },
+    include: VARIANT_INCLUDE,
+    orderBy: { id: "asc" as const },
+  },
   _count: { select: { reviews: true } },
 };
 
@@ -79,17 +92,58 @@ export class EcomProductsService {
       throw new ForbiddenException("Your vendor account is inactive");
 
     const { images, variants, ...productData } = dto;
+    const normalizedProductImages = this.normalizeImages(images);
 
-    return this.prisma.ecomProduct.create({
-      data: {
-        ...productData,
-        vendorId: vendor.id,
-        zipcode: vendor.zipcode,
-        images: images ? { create: images } : undefined,
-        variants:
-          variants && dto.hasVariants ? { create: variants } : undefined,
-      },
-      include: PRODUCT_INCLUDE,
+    if (!dto.hasVariants || !variants || variants.length === 0) {
+      return this.prisma.ecomProduct.create({
+        data: {
+          ...productData,
+          vendorId: vendor.id,
+          zipcode: vendor.zipcode,
+          ...(normalizedProductImages && {
+            images: { create: normalizedProductImages },
+          }),
+        },
+        include: PRODUCT_INCLUDE,
+      });
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const product = await tx.ecomProduct.create({
+        data: {
+          ...productData,
+          vendorId: vendor.id,
+          zipcode: vendor.zipcode,
+          ...(normalizedProductImages && {
+            images: { create: normalizedProductImages },
+          }),
+        },
+      });
+
+      for (const variantDto of variants) {
+        const { images: variantImages, ...variantData } = variantDto;
+        const normalizedVariantImages = this.normalizeImages(variantImages);
+
+        await tx.ecomProductVariant.create({
+          data: {
+            ...variantData,
+            productId: product.id,
+            ...(normalizedVariantImages && {
+              images: {
+                create: normalizedVariantImages.map((img) => ({
+                  ...img,
+                  productId: product.id,
+                })),
+              },
+            }),
+          },
+        });
+      }
+
+      return tx.ecomProduct.findUniqueOrThrow({
+        where: { id: product.id },
+        include: PRODUCT_INCLUDE,
+      });
     });
   }
 
@@ -217,8 +271,23 @@ export class EcomProductsService {
         "This product does not support variants. Set hasVariants=true first.",
       );
 
+    const { images, ...variantData } = dto;
+    const normalizedImages = this.normalizeImages(images);
+
     return this.prisma.ecomProductVariant.create({
-      data: { productId, ...dto },
+      data: {
+        productId,
+        ...variantData,
+        ...(normalizedImages && {
+          images: {
+            create: normalizedImages.map((img) => ({
+              ...img,
+              productId,
+            })),
+          },
+        }),
+      },
+      include: VARIANT_INCLUDE,
     });
   }
 
@@ -234,9 +303,31 @@ export class EcomProductsService {
     });
     if (!variant) throw new NotFoundException("Variant not found");
 
+    const { images, ...variantData } = dto;
+    const normalizedImages = this.normalizeImages(images);
+
+    const imagesUpdate =
+      images !== undefined
+        ? {
+            deleteMany: {},
+            ...(normalizedImages
+              ? {
+                  create: normalizedImages.map((img) => ({
+                    ...img,
+                    productId,
+                  })),
+                }
+              : {}),
+          }
+        : undefined;
+
     return this.prisma.ecomProductVariant.update({
       where: { id: variantId },
-      data: dto,
+      data: {
+        ...variantData,
+        ...(imagesUpdate !== undefined && { images: imagesUpdate }),
+      },
+      include: VARIANT_INCLUDE,
     });
   }
 
@@ -314,20 +405,88 @@ export class EcomProductsService {
 
   // ─── Images ───────────────────────────────────────────────────────────────
 
+  async addVariantImages(
+    userId: number,
+    productId: number,
+    variantId: number,
+    images: ProductImageDto[],
+  ) {
+    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
+    const variant = await this.prisma.ecomProductVariant.findFirst({
+      where: { id: variantId, productId },
+    });
+    if (!variant) throw new NotFoundException("Variant not found");
+
+    const normalized = this.normalizeImages(images);
+    if (!normalized) {
+      throw new BadRequestException("At least one valid image is required");
+    }
+
+    return this.prisma.ecomProductImage.createMany({
+      data: normalized.map((img) => ({
+        ...img,
+        productId,
+        variantId,
+      })),
+    });
+  }
+
   async addImages(
     userId: number,
     productId: number,
-    images: {
-      url: string;
-      altText?: string;
-      isPrimary?: boolean;
-      sortOrder?: number;
-    }[],
+    images: AddProductImageItemDto[],
   ) {
     await this.vendorService.ensureVendorOwnsProduct(userId, productId);
+
+    const normalized = this.normalizeImages(images, true);
+    if (!normalized) {
+      throw new BadRequestException("At least one valid image is required");
+    }
+
+    const variantIds = Array.from(
+      new Set(
+        normalized
+          .map((img) => img.variantId)
+          .filter((id): id is number => id !== undefined && id !== null),
+      ),
+    );
+
+    if (variantIds.length > 0) {
+      const existingVariants = await this.prisma.ecomProductVariant.findMany({
+        where: { id: { in: variantIds }, productId },
+        select: { id: true },
+      });
+      if (existingVariants.length !== variantIds.length) {
+        throw new BadRequestException(
+          "One or more variantId values do not belong to this product",
+        );
+      }
+    }
+
     return this.prisma.ecomProductImage.createMany({
-      data: images.map((img) => ({ productId, ...img })),
+      data: normalized.map((img) => ({ productId, ...img })),
     });
+  }
+
+  /** Normalize image DTOs and optionally preserve `variantId` when attaching to an existing product. */
+  private normalizeImages(
+    images?: AddProductImageItemDto[],
+    includeVariantId = false,
+  ) {
+    if (!Array.isArray(images) || images.length === 0) return undefined;
+
+    const cleaned = images
+      .filter((img) => img && typeof img.url === "string" && img.url.trim() !== "")
+      .map((img) => ({
+        url: img.url.trim(),
+        ...(img.altText !== undefined && { altText: img.altText }),
+        ...(img.isPrimary !== undefined && { isPrimary: img.isPrimary }),
+        ...(img.sortOrder !== undefined && { sortOrder: img.sortOrder }),
+        ...(includeVariantId &&
+          img.variantId !== undefined && { variantId: img.variantId }),
+      }));
+
+    return cleaned.length > 0 ? cleaned : undefined;
   }
 
   async deleteImage(userId: number, imageId: number) {

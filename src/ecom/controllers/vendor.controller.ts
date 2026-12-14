@@ -42,7 +42,7 @@ import {
   VendorOrderSummaryDto,
 } from "../dto/order.dto";
 import { VendorProductQueryDto } from "../dto/product.dto";
-import { OtpResponseDto } from "../../auth/dto/auth.dto";
+import { OtpResponseDto, UpdateFcmTokenDto } from "../../auth/dto/auth.dto";
 
 @ApiTags("E-Commerce / Vendor")
 @Controller("ecom/vendor")
@@ -173,6 +173,18 @@ export class VendorController {
   })
   updatePassword(@Request() req, @Body() dto: UpdateVendorPasswordDto) {
     return this.vendorService.updatePassword(req.user.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("fcm-token")
+  @ApiOperation({
+    summary: "Register or update FCM token for vendor push notifications",
+    description:
+      "Updates the authenticated vendor user's Firebase Cloud Messaging (FCM) token so the vendor receives push notifications when new orders arrive.",
+  })
+  updateFcmToken(@Request() req, @Body() dto: UpdateFcmTokenDto) {
+    return this.authService.updateFcmToken(req.user.id, dto);
   }
 
   // ─── Vendor Order Requests & Details (Vendor Portal) ───────────────────────

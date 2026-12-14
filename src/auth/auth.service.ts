@@ -28,6 +28,7 @@ import {
 } from "./dto/auth.dto";
 import { PasswordUtil } from "./utils/password.util";
 import { UserType } from "@prisma/client";
+import { NotificationsService } from "../notifications/notifications.service";
 
 @Injectable()
 export class AuthService {
@@ -41,6 +42,7 @@ export class AuthService {
     private mailService: MailService,
     private firebaseService: FirebaseService,
     private geolocationService: GeolocationService,
+    private notificationsService: NotificationsService,
   ) {}
 
   async sendOtp(sendOtpDto: SendOtpDto): Promise<OtpResponseDto> {
@@ -260,6 +262,30 @@ export class AuthService {
         newUser.name,
         newUser.zipcode,
       );
+    }
+
+    // Notify nearby donors if new user is a buyer/recipient
+    if (completeProfileDto.userType === UserType.BUYER) {
+      this.notificationsService
+        .notifyNearbyUsers({
+          sourceZipcode: newUser.zipcode,
+          maxDistanceKm: 20,
+          targetUserTypes: [UserType.DONOR],
+          excludeUserId: newUser.id,
+          emailSubject: "A New Recipient Has Joined in Your Area",
+          emailHtml: (name) => `
+            <h2>Hi ${name}!</h2>
+            <p>A new recipient, <strong>${newUser.name}</strong>, has just joined Mom's Milk near your area and may be looking for a donor like you.</p>
+            <p>Log in to your account to connect with them.</p>
+            <p>Best regards,<br>Mom's Milk Team</p>
+          `,
+          pushTitle: "New Recipient in Your Area",
+          pushBody: `${newUser.name} is looking for breast milk in your area`,
+          pushData: { type: "NEW_BUYER", buyerId: newUser.id.toString() },
+        })
+        .catch((err) =>
+          console.error("Error notifying donors of new buyer:", err),
+        );
     }
 
     return this.generateAuthResponse(newUser);
@@ -505,7 +531,7 @@ export class AuthService {
         return;
       }
 
-      const maxDistanceKm = 50;
+      const maxDistanceKm = 20;
 
       // Get all active buyers
       const buyers = await this.prisma.user.findMany({
@@ -652,7 +678,7 @@ export class AuthService {
    * Authenticate vendor with Password or OTP and return JWT token and sanitized vendor profile.
    */
   async vendorLogin(dto: VendorLoginDto): Promise<VendorAuthResponseDto> {
-    const { email, password, otp } = dto;
+    const { email, password, otp, fcmToken } = dto;
 
     const user = await this.prisma.user.findUnique({
       where: { email },
@@ -727,11 +753,18 @@ export class AuthService {
       );
     }
 
-    // Update last login
+    // Update last login (and optional FCM token if sent on vendor login)
+    const trimmedFcmToken = fcmToken?.trim();
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { lastLoginAt: new Date() },
+      data: {
+        lastLoginAt: new Date(),
+        ...(trimmedFcmToken ? { fcmToken: trimmedFcmToken } : {}),
+      },
     });
+    if (trimmedFcmToken) {
+      user.fcmToken = trimmedFcmToken;
+    }
 
     // Generate JWT token with vendor context
     const payload = {
@@ -771,6 +804,10 @@ export class AuthService {
   async vendorPasswordLogin(
     dto: VendorPasswordLoginDto,
   ): Promise<VendorAuthResponseDto> {
-    return this.vendorLogin({ email: dto.email, password: dto.password });
+    return this.vendorLogin({
+      email: dto.email,
+      password: dto.password,
+      fcmToken: dto.fcmToken,
+    });
   }
 }

@@ -32,7 +32,11 @@ export class EcomCartService {
                 vendor: { select: { id: true, storeName: true } },
               },
             },
-            variant: true,
+            variant: {
+              include: {
+                images: { orderBy: { sortOrder: "asc" } },
+              },
+            },
           },
           orderBy: { createdAt: "asc" },
         },

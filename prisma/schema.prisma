@@ -516,22 +516,23 @@ model EcomProduct {
 
 /// A variant of a product (e.g., "Red - Large", "Blue - Medium")
 model EcomProductVariant {
-  id         Int         @id @default(autoincrement())
+  id         Int                @id @default(autoincrement())
   productId  Int
-  product    EcomProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product    EcomProduct        @relation(fields: [productId], references: [id], onDelete: Cascade)
 
-  name       String      // e.g. "Red - Large"
+  name       String             // e.g. "Red - Large"
   sku        String?
-  price      Float       // override base price
-  stock      Int         @default(0)
-  attributes String?     // JSON: {"color":"Red","size":"L"}
-  isActive   Boolean     @default(true)
+  price      Float              // override base price
+  stock      Int                @default(0)
+  attributes String?            // JSON: {"color":"Red","size":"L"}
+  isActive   Boolean            @default(true)
 
+  images     EcomProductImage[]
   cartItems  EcomCartItem[]
   orderItems EcomOrderItem[]
 
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
 
   @@index([productId])
   @@map("ecom_product_variants")
@@ -539,19 +540,23 @@ model EcomProductVariant {
 
 /// Product images
 model EcomProductImage {
-  id        Int         @id @default(autoincrement())
+  id        Int                 @id @default(autoincrement())
   productId Int
-  product   EcomProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product   EcomProduct         @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  variantId Int?
+  variant   EcomProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
 
   url       String
   altText   String?
-  isPrimary Boolean     @default(false)
-  sortOrder Int         @default(0)
+  isPrimary Boolean             @default(false)
+  sortOrder Int                 @default(0)
 
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
 
   @@index([productId])
+  @@index([variantId])
   @@map("ecom_product_images")
 }
 

@@ -9,6 +9,7 @@ import {
   Min,
   Max,
   IsPositive,
+  ValidateNested,
 } from "class-validator";
 import { Type, Transform } from "class-transformer";
 
@@ -56,13 +57,43 @@ export class ProductImageDto {
 
   @ApiPropertyOptional({ default: false })
   @IsOptional()
+  @Transform(({ value }) =>
+    value === "true" ? true : value === "false" ? false : value,
+  )
   @IsBoolean()
   isPrimary?: boolean;
 
   @ApiPropertyOptional({ default: 0 })
   @IsOptional()
+  @Type(() => Number)
   @IsInt()
   sortOrder?: number;
+}
+
+export class AddProductImageItemDto extends ProductImageDto {
+  @ApiPropertyOptional({
+    description: "Optional variant ID if attaching the image to a specific variant",
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  variantId?: number;
+}
+
+export class AddProductImagesDto {
+  @ApiProperty({ type: [AddProductImageItemDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AddProductImageItemDto)
+  images: AddProductImageItemDto[];
+}
+
+export class AddVariantImagesDto {
+  @ApiProperty({ type: [ProductImageDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductImageDto)
+  images: ProductImageDto[];
 }
 
 // ─── Product Variant ──────────────────────────────────────────────────────────
@@ -78,11 +109,13 @@ export class CreateVariantDto {
   sku?: string;
 
   @ApiProperty({ example: 299.99 })
+  @Type(() => Number)
   @IsNumber()
   @IsPositive()
   price: number;
 
   @ApiProperty({ example: 10 })
+  @Type(() => Number)
   @IsInt()
   @Min(0)
   stock: number;
@@ -91,6 +124,16 @@ export class CreateVariantDto {
   @IsOptional()
   @IsString()
   attributes?: string;
+
+  @ApiPropertyOptional({
+    type: [ProductImageDto],
+    description: "Optional images specific to this variant",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductImageDto)
+  images?: ProductImageDto[];
 }
 
 export class UpdateVariantDto extends PartialType(CreateVariantDto) {
@@ -145,14 +188,18 @@ export class CreateProductDto {
   @ApiPropertyOptional({ type: [ProductImageDto] })
   @IsOptional()
   @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductImageDto)
   images?: ProductImageDto[];
 
   @ApiPropertyOptional({
     type: [CreateVariantDto],
-    description: "Required if hasVariants=true",
+    description: "Required if hasVariants=true (each variant supports its own images)",
   })
   @IsOptional()
   @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateVariantDto)
   variants?: CreateVariantDto[];
 }
 

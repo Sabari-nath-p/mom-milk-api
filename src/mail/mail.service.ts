@@ -9,6 +9,39 @@ export interface EmailOptions {
   html?: string;
 }
 
+export interface VendorNewOrderEmailItem {
+  productName: string;
+  variantName?: string | null;
+  unitPrice: number;
+  quantity: number;
+}
+
+export interface VendorNewOrderEmailOptions {
+  vendorEmail: string;
+  vendorName: string;
+  storeName: string;
+  orderId: number;
+  orderDate: Date;
+  buyerName: string;
+  buyerPhone?: string | null;
+  shippingAddress?: string | null;
+  shippingZipcode?: string | null;
+  customerNotes?: string | null;
+  currencySymbol: string;
+  vendorSubtotal: number;
+  items: VendorNewOrderEmailItem[];
+}
+
+function escapeHtml(value: string | null | undefined): string {
+  if (!value) return "";
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -460,5 +493,150 @@ export class MailService {
     const text = `⚠️ Missing Zipcode Report\n\nA user attempted to register with a zipcode that was not found.\n\nMissing Zipcode: ${zipcode}\nUser Email: ${userEmail}\nTime: ${new Date().toLocaleString()}\n\nPlease verify this zipcode and add it to the database manually if valid.`;
 
     return this.sendEmail({ to: adminEmail, subject, html, text });
+  }
+
+  async sendVendorNewOrderEmail(
+    options: VendorNewOrderEmailOptions,
+  ): Promise<boolean> {
+    const {
+      vendorEmail,
+      vendorName,
+      storeName,
+      orderId,
+      orderDate,
+      buyerName,
+      buyerPhone,
+      shippingAddress,
+      shippingZipcode,
+      customerNotes,
+      currencySymbol,
+      vendorSubtotal,
+      items,
+    } = options;
+
+    const subject = `🛒 New Order #${orderId} Received - ${storeName}`;
+    const formattedDate = new Date(orderDate).toLocaleString();
+    const formattedSubtotal = `${currencySymbol}${vendorSubtotal.toFixed(2)}`;
+
+    const itemsRowsHtml = items
+      .map((item) => {
+        const lineTotal = (item.unitPrice * item.quantity).toFixed(2);
+        const variantLabel = item.variantName
+          ? ` <span style="color:#666;font-size:13px;">(${escapeHtml(item.variantName)})</span>`
+          : "";
+        return `
+          <tr>
+            <td style="padding:10px 8px;border-bottom:1px solid #eee;">${escapeHtml(item.productName)}${variantLabel}</td>
+            <td style="padding:10px 8px;border-bottom:1px solid #eee;text-align:center;">${item.quantity}</td>
+            <td style="padding:10px 8px;border-bottom:1px solid #eee;text-align:right;">${escapeHtml(currencySymbol)}${item.unitPrice.toFixed(2)}</td>
+            <td style="padding:10px 8px;border-bottom:1px solid #eee;text-align:right;font-weight:bold;">${escapeHtml(currencySymbol)}${lineTotal}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+          .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+          .header { background-color: #FF69B4; color: white; padding: 20px; text-align: center; border-radius: 5px 5px 0 0; }
+          .content { background-color: #f9f9f9; padding: 30px; border-radius: 0 0 5px 5px; }
+          .card { background-color: white; padding: 20px; border-radius: 5px; margin: 20px 0; border-left: 5px solid #FF69B4; }
+          .detail-row { margin: 8px 0; }
+          .label { font-weight: bold; color: #555; }
+          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+          th { background-color: #fdf2f8; color: #333; text-align: left; padding: 10px 8px; border-bottom: 2px solid #FF69B4; font-size: 13px; }
+          .total-row { font-size: 16px; font-weight: bold; color: #FF69B4; text-align: right; margin-top: 14px; }
+          .footer { text-align: center; margin-top: 20px; font-size: 12px; color: #777; }
+        </style>
+      </head>
+      <body>
+        <div class="container">
+          <div class="header">
+            <h1>🛒 New Order Received!</h1>
+          </div>
+          <div class="content">
+            <h2>Hello ${escapeHtml(vendorName || storeName)},</h2>
+            <p>Great news! Your store <strong>${escapeHtml(storeName)}</strong> has received a new order <strong>#${orderId}</strong>.</p>
+
+            <div class="card">
+              <div class="detail-row"><span class="label">Order ID:</span> #${orderId}</div>
+              <div class="detail-row"><span class="label">Placed On:</span> ${escapeHtml(formattedDate)}</div>
+              <div class="detail-row"><span class="label">Status:</span> PENDING</div>
+            </div>
+
+            <div class="card">
+              <h3 style="margin-top:0;color:#FF69B4;">Ordered Items</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th style="text-align:center;">Qty</th>
+                    <th style="text-align:right;">Price</th>
+                    <th style="text-align:right;">Subtotal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${itemsRowsHtml}
+                </tbody>
+              </table>
+              <div class="total-row">Vendor Subtotal: ${escapeHtml(formattedSubtotal)}</div>
+            </div>
+
+            <div class="card">
+              <h3 style="margin-top:0;color:#FF69B4;">Customer &amp; Shipping Details</h3>
+              <div class="detail-row"><span class="label">Customer Name:</span> ${escapeHtml(buyerName)}</div>
+              ${buyerPhone ? `<div class="detail-row"><span class="label">Phone:</span> ${escapeHtml(buyerPhone)}</div>` : ""}
+              ${shippingAddress ? `<div class="detail-row"><span class="label">Address:</span> ${escapeHtml(shippingAddress)}</div>` : ""}
+              ${shippingZipcode ? `<div class="detail-row"><span class="label">Zipcode:</span> ${escapeHtml(shippingZipcode)}</div>` : ""}
+              ${customerNotes ? `<div class="detail-row"><span class="label">Order Notes:</span> ${escapeHtml(customerNotes)}</div>` : ""}
+            </div>
+
+            <p>Please log in to your Vendor Portal to review the order details and update order tracking once dispatched.</p>
+
+            <div class="footer">
+              <p>This is an automated message, please do not reply.</p>
+              <p>&copy; ${new Date().getFullYear()} MomsMilk App. All rights reserved.</p>
+            </div>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const itemsText = items
+      .map((item) => {
+        const variantLabel = item.variantName ? ` (${item.variantName})` : "";
+        const lineTotal = (item.unitPrice * item.quantity).toFixed(2);
+        return `- ${item.productName}${variantLabel} x${item.quantity} @ ${currencySymbol}${item.unitPrice.toFixed(2)} = ${currencySymbol}${lineTotal}`;
+      })
+      .join("\n");
+
+    const text = [
+      `Hello ${vendorName || storeName},`,
+      ``,
+      `Your store "${storeName}" has received a new order #${orderId} (${formattedDate}).`,
+      ``,
+      `Ordered Items:`,
+      itemsText,
+      ``,
+      `Vendor Subtotal: ${formattedSubtotal}`,
+      ``,
+      `Customer & Shipping Details:`,
+      `Name: ${buyerName}`,
+      buyerPhone ? `Phone: ${buyerPhone}` : null,
+      shippingAddress ? `Address: ${shippingAddress}` : null,
+      shippingZipcode ? `Zipcode: ${shippingZipcode}` : null,
+      customerNotes ? `Order Notes: ${customerNotes}` : null,
+      ``,
+      `Please log in to your Vendor Portal to review and process this order.`,
+    ]
+      .filter((line) => line !== null)
+      .join("\n");
+
+    return this.sendEmail({ to: vendorEmail, subject, html, text });
   }
 }

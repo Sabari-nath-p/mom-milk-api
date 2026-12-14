@@ -10,6 +10,7 @@ import { PrismaModule } from "../prisma/prisma.module";
 import { MailModule } from "../mail/mail.module";
 import { FirebaseModule } from "../firebase/firebase.module";
 import { RequestModule } from "../requests/requests.module";
+import { NotificationsModule } from "../notifications/notifications.module";
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { RequestModule } from "../requests/requests.module";
     FirebaseModule,
     RequestModule,
     UploadsModule,
+    NotificationsModule,
     JwtModule.register({
       secret: process.env.JWT_SECRET || "your-secret-key",
     }),

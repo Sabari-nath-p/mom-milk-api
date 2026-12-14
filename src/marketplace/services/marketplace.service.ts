@@ -15,6 +15,8 @@ import {
 import { MarketplaceListingStatus } from "@prisma/client";
 
 import { ChatService } from "../../chat/chat.service";
+import { NotificationsService } from "../../notifications/notifications.service";
+import { UserType } from "@prisma/client";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -102,6 +104,7 @@ export class MarketplaceService {
     private prisma: PrismaService,
     private geoService: GeolocationService,
     private chatService: ChatService,
+    private notificationsService: NotificationsService,
   ) {}
 
   // ─── Purchase / Chat ────────────────────────────────────────────────────────
@@ -228,6 +231,36 @@ export class MarketplaceService {
       },
       include: LISTING_INCLUDE,
     });
+
+    // Notify nearby users about the new listing (fire-and-forget)
+    const listingZipcode = dto.zipcode;
+    if (listingZipcode) {
+      const listingTitle = dto.title ?? "New Listing";
+      this.notificationsService
+        .notifyNearbyUsers({
+          sourceZipcode: listingZipcode,
+          maxDistanceKm: 20,
+          targetUserTypes: [UserType.DONOR, UserType.BUYER],
+          excludeUserId: userId,
+          emailSubject: "New Listing in Your Area – Mom's Milk",
+          emailHtml: (name) => `
+            <h2>Hi ${name}!</h2>
+            <p>A new item, <strong>${listingTitle}</strong>, has just been listed near your area on Mom's Milk Marketplace.</p>
+            <p>Log in to your account to browse the listing.</p>
+            <p>Best regards,<br>Mom's Milk Team</p>
+          `,
+          pushTitle: "New Listing Nearby",
+          pushBody: `"${listingTitle}" was just listed near you`,
+          pushData: {
+            type: "NEW_LISTING",
+            listingId: raw.id.toString(),
+          },
+        })
+        .catch((err) =>
+          console.error("Error notifying users of new listing:", err),
+        );
+    }
+
     return enrichListing(raw);
   }
 

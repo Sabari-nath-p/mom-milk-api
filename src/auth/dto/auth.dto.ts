@@ -299,6 +299,14 @@ export class VendorLoginDto {
   @IsString()
   @Length(6, 6, { message: "OTP must be 6 digits" })
   otp?: string;
+
+  @ApiPropertyOptional({
+    example: "fcm_token_here",
+    description: "Optional Firebase FCM token for vendor push notifications",
+  })
+  @IsOptional()
+  @IsString()
+  fcmToken?: string;
 }
 
 export class VendorPasswordLoginDto {
@@ -316,6 +324,14 @@ export class VendorPasswordLoginDto {
   @IsString()
   @MinLength(6, { message: "Password must be at least 6 characters" })
   password: string;
+
+  @ApiPropertyOptional({
+    example: "fcm_token_here",
+    description: "Optional Firebase FCM token for vendor push notifications",
+  })
+  @IsOptional()
+  @IsString()
+  fcmToken?: string;
 }
 
 export class RegisterVendorDto {

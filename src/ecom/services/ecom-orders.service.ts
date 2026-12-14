@@ -59,7 +59,17 @@ const ORDER_INCLUDE = {
           },
         },
       },
-      variant: { select: { id: true, name: true, price: true } },
+      variant: {
+        select: {
+          id: true,
+          name: true,
+          price: true,
+          images: {
+            select: { id: true, url: true, isPrimary: true },
+            orderBy: { sortOrder: "asc" as const },
+          },
+        },
+      },
     },
   },
   user: { select: { id: true, name: true, email: true, phone: true } },
@@ -352,6 +362,11 @@ export class EcomOrdersService {
       return newOrder;
     });
 
+    // Notify each vendor whose products are included in this order (non-blocking)
+    this.notifyVendorsOfNewOrder(order).catch((err) => {
+      this.logger.error("Failed to notify vendors of new order:", err);
+    });
+
     return this.formatOrderResponse(order);
   }
 
@@ -527,7 +542,17 @@ export class EcomOrdersService {
                   },
                 },
               },
-              variant: { select: { id: true, name: true, price: true } },
+              variant: {
+                select: {
+                  id: true,
+                  name: true,
+                  price: true,
+                  images: {
+                    select: { id: true, url: true, isPrimary: true },
+                    orderBy: { sortOrder: "asc" },
+                  },
+                },
+              },
             },
           },
         },
@@ -583,7 +608,18 @@ export class EcomOrdersService {
                 category: { select: { id: true, name: true } },
               },
             },
-            variant: { select: { id: true, name: true, sku: true, price: true } },
+            variant: {
+              select: {
+                id: true,
+                name: true,
+                sku: true,
+                price: true,
+                images: {
+                  select: { id: true, url: true, isPrimary: true },
+                  orderBy: { sortOrder: "asc" },
+                },
+              },
+            },
           },
         },
       },
@@ -890,6 +926,163 @@ export class EcomOrdersService {
           err,
         );
       }
+    }
+  }
+
+  /**
+   * Resolve currency symbol from ZipCode country (India -> ₹, default -> $).
+   */
+  private currencySymbolFromCountry(country?: string | null): string {
+    if (!country) return "$";
+    const normalized = country.trim().toLowerCase();
+    if (normalized === "india" || normalized === "in") return "₹";
+    return "$";
+  }
+
+  /**
+   * Notify each vendor whose products are included in a newly placed order
+   * via email and Firebase push notification.
+   */
+  private async notifyVendorsOfNewOrder(order: any): Promise<void> {
+    const itemsByVendor = new Map<number, any[]>();
+    for (const item of order.items || []) {
+      const vendorId = item.product?.vendorId;
+      if (!vendorId) continue;
+      const list = itemsByVendor.get(vendorId) ?? [];
+      list.push(item);
+      itemsByVendor.set(vendorId, list);
+    }
+
+    if (itemsByVendor.size === 0) return;
+
+    const vendorIds = Array.from(itemsByVendor.keys());
+    const vendors = await this.prisma.vendor.findMany({
+      where: {
+        id: { in: vendorIds },
+        isActive: true,
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            fcmToken: true,
+            isActive: true,
+          },
+        },
+      },
+    });
+
+    if (!vendors || vendors.length === 0) return;
+
+    // Batch-resolve currency symbols from vendor zipcodes
+    const uniqueZipcodes = Array.from(
+      new Set(vendors.map((v) => v.zipcode).filter(Boolean)),
+    );
+    const countryByZip = new Map<string, string>();
+    if (uniqueZipcodes.length > 0) {
+      const zipRows = await this.prisma.zipCode.findMany({
+        where: { zipcode: { in: uniqueZipcodes } },
+        select: { zipcode: true, country: true },
+      });
+      for (const z of zipRows) {
+        countryByZip.set(z.zipcode, z.country);
+      }
+    }
+
+    const { customerNotes } = this.parseOrderNotes(order.notes);
+    const buyerName =
+      order.shippingName || order.user?.name || "A customer";
+    const buyerPhone = order.shippingPhone || order.user?.phone || null;
+
+    for (const vendor of vendors) {
+      if (!vendor.user || !vendor.user.isActive) continue;
+
+      const vendorItems = itemsByVendor.get(vendor.id) ?? [];
+      if (vendorItems.length === 0) continue;
+
+      const vendorSubtotal = +vendorItems
+        .reduce(
+          (sum: number, item: any) =>
+            sum + Number(item.unitPrice) * Number(item.quantity),
+          0,
+        )
+        .toFixed(2);
+      const vendorItemCount = vendorItems.reduce(
+        (count: number, item: any) => count + Number(item.quantity),
+        0,
+      );
+      const currencySymbol = this.currencySymbolFromCountry(
+        countryByZip.get(vendor.zipcode),
+      );
+
+      const tasks: Promise<unknown>[] = [];
+
+      // Email notification to vendor
+      if (vendor.user.email) {
+        tasks.push(
+          this.mailService
+            .sendVendorNewOrderEmail({
+              vendorEmail: vendor.user.email,
+              vendorName: vendor.user.name || vendor.storeName,
+              storeName: vendor.storeName,
+              orderId: order.id,
+              orderDate: order.createdAt || new Date(),
+              buyerName,
+              buyerPhone,
+              shippingAddress: order.shippingAddress,
+              shippingZipcode: order.shippingZipcode,
+              customerNotes,
+              currencySymbol,
+              vendorSubtotal,
+              items: vendorItems.map((item: any) => ({
+                productName: item.productName,
+                variantName: item.variantName,
+                unitPrice: item.unitPrice,
+                quantity: item.quantity,
+              })),
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Failed to send new order email to vendor ${vendor.id} (${vendor.user.email}):`,
+                err,
+              );
+            }),
+        );
+      }
+
+      // Push notification to vendor
+      if (vendor.user.fcmToken) {
+        const itemLabel = vendorItemCount === 1 ? "item" : "items";
+        tasks.push(
+          this.firebaseService
+            .sendNotification({
+              token: vendor.user.fcmToken,
+              notification: {
+                title: `New Order #${order.id} Received!`,
+                body: `${buyerName} ordered ${vendorItemCount} ${itemLabel} (${currencySymbol}${vendorSubtotal.toFixed(2)}) from ${vendor.storeName}`,
+              },
+              data: {
+                type: "VENDOR_NEW_ORDER",
+                orderId: order.id.toString(),
+                vendorId: vendor.id.toString(),
+                storeName: vendor.storeName,
+                itemCount: vendorItemCount.toString(),
+                subtotal: vendorSubtotal.toFixed(2),
+                clickAction: "VENDOR_ORDER_DETAIL",
+              },
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Failed to send new order FCM push to vendor ${vendor.id} (user ${vendor.user.id}):`,
+                err,
+              );
+            }),
+        );
+      }
+
+      await Promise.allSettled(tasks);
     }
   }
 
