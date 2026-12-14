@@ -23,6 +23,7 @@ import { StripeRawBodyMiddleware } from "./donations/stripe-raw.middleware";
 import { EcomModule } from "./ecom/ecom.module";
 import { MarketplaceModule } from "./marketplace/marketplace.module";
 import { UploadsModule } from "./uploads/uploads.module";
+import { BannersModule } from "./banners/banners.module";
 
 @Module({
   imports: [
@@ -67,6 +68,7 @@ import { UploadsModule } from "./uploads/uploads.module";
     EcomModule,
     MarketplaceModule,
     UploadsModule,
+    BannersModule,
   ],
   controllers: [AppController],
   providers: [AppService],

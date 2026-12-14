@@ -808,3 +808,56 @@ model MarketplaceSavedListing {
   @@map("marketplace_saved_listings")
 }
 
+// ═════════════════════════════════════════════════════════════════════════════
+// AD BANNERS
+// ═════════════════════════════════════════════════════════════════════════════
+
+enum BannerPlacement {
+  HOME
+  ECOM
+  MARKETPLACE
+  REQUESTS
+  POPUP
+  ALL
+}
+
+enum BannerTargetType {
+  NONE
+  EXTERNAL_URL
+  PRODUCT
+  VENDOR
+  CATEGORY
+  MARKETPLACE_LISTING
+  SCREEN
+}
+
+/// Promotional / Ad banners displayed in the app
+model Banner {
+  id             Int              @id @default(autoincrement())
+  title          String
+  subtitle       String?
+  imageUrl       String           @db.Text
+  mobileImageUrl String?          @db.Text
+
+  placement      BannerPlacement  @default(HOME)
+  targetType     BannerTargetType @default(NONE)
+  actionUrl      String?          @db.Text
+  targetId       Int?
+  targetUserType UserType?
+
+  isActive       Boolean          @default(true)
+  sortOrder      Int              @default(0)
+  startDate      DateTime?
+  endDate        DateTime?
+
+  impressions    Int              @default(0)
+  clicks         Int              @default(0)
+
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([isActive, placement, sortOrder])
+  @@index([startDate, endDate])
+  @@map("banners")
+}
+
