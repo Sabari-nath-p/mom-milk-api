@@ -11,6 +11,7 @@ import { EcomProductsService } from "./services/ecom-products.service";
 import { EcomCartService } from "./services/ecom-cart.service";
 import { EcomOrdersService } from "./services/ecom-orders.service";
 import { EcomReviewsService } from "./services/ecom-reviews.service";
+import { EcomAnalyticsTrackerService } from "./services/ecom-analytics-tracker.service";
 
 // Controllers
 import { VendorController } from "./controllers/vendor.controller";
@@ -40,7 +41,8 @@ import { EcomReviewsController } from "./controllers/ecom-reviews.controller";
     EcomCartService,
     EcomOrdersService,
     EcomReviewsService,
+    EcomAnalyticsTrackerService,
   ],
-  exports: [VendorService, EcomOrdersService],
+  exports: [VendorService, EcomOrdersService, EcomAnalyticsTrackerService],
 })
 export class EcomModule {}

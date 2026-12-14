@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { GeolocationService } from "../../requests/services/geolocation.service";
@@ -19,6 +20,7 @@ import {
   AddProductImageItemDto,
 } from "../dto/product.dto";
 import { VendorService } from "./vendor.service";
+import { EcomAnalyticsTrackerService } from "./ecom-analytics-tracker.service";
 
 const VARIANT_INCLUDE = {
   images: { orderBy: { sortOrder: "asc" as const } },
@@ -53,6 +55,7 @@ export class EcomProductsService {
     private prisma: PrismaService,
     private geoService: GeolocationService,
     private vendorService: VendorService,
+    @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
   ) {}
 
   // ─── Categories (Admin) ───────────────────────────────────────────────────
@@ -185,6 +188,12 @@ export class EcomProductsService {
     });
     if (!product || !product.isActive)
       throw new NotFoundException("Product not found");
+
+    // Track product view asynchronously (non-blocking)
+    this.analyticsTracker
+      ?.recordView(product.id, product.vendorId)
+      .catch(() => undefined);
+
     return product;
   }
 
@@ -245,6 +254,15 @@ export class EcomProductsService {
       }),
       this.prisma.ecomProduct.count({ where }),
     ]);
+
+    // Track feed impressions asynchronously (non-blocking)
+    if (products.length > 0) {
+      this.analyticsTracker
+        ?.recordImpressions(
+          products.map((p) => ({ id: p.id, vendorId: p.vendorId })),
+        )
+        .catch(() => undefined);
+    }
 
     return {
       data: products,

@@ -342,8 +342,8 @@ model RequestNotification {
 
   // Notification details
   title   String
-  message String
-  type    String // AVAILABILITY_UPDATE, REQUEST_ACCEPTED, etc.
+  message String @db.Text
+  type    String // AVAILABILITY_UPDATE, REQUEST_ACCEPTED, VENDOR_NEW_ORDER, etc.
 
   // User details
   userId Int
@@ -353,6 +353,10 @@ model RequestNotification {
   requestId Int?
   request   MilkRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
 
+  // Related e-commerce order (for vendor / order notifications)
+  orderId Int?
+  order   EcomOrder? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
   // Status
   isRead Boolean  @default(false)
   sentAt DateTime @default(now())
@@ -361,6 +365,7 @@ model RequestNotification {
   updatedAt DateTime @updatedAt
 
   @@index([userId, isRead])
+  @@index([orderId])
   @@map("request_notifications")
 }
 
@@ -453,6 +458,7 @@ model Vendor {
   isActive    Boolean  @default(true)
 
   products    EcomProduct[]
+  dailyStats  EcomProductDailyStat[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -495,14 +501,18 @@ model EcomProduct {
   zipcode       String       // seller location for geo-based filtering
   tags          String?      // JSON array of strings e.g. '["baby","organic"]'
 
-  averageRating Float?       @default(0)
-  totalReviews  Int          @default(0)
+  averageRating  Float?       @default(0)
+  totalReviews   Int          @default(0)
+  impressions    Int          @default(0)
+  views          Int          @default(0)
+  addToCartCount Int          @default(0)
 
   variants      EcomProductVariant[]
   images        EcomProductImage[]
   reviews       EcomReview[]
   orderItems    EcomOrderItem[]
   cartItems     EcomCartItem[]
+  dailyStats    EcomProductDailyStat[]
 
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
@@ -512,6 +522,28 @@ model EcomProduct {
   @@index([zipcode])
   @@index([isActive])
   @@map("ecom_products")
+}
+
+/// Daily product traffic/funnel metrics for vendor analytics
+model EcomProductDailyStat {
+  id          Int         @id @default(autoincrement())
+  productId   Int
+  product     EcomProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  vendorId    Int
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  date        DateTime    @db.Date
+  impressions Int         @default(0)
+  views       Int         @default(0)
+  addToCarts  Int         @default(0)
+
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@unique([productId, date])
+  @@index([vendorId, date])
+  @@map("ecom_product_daily_stats")
 }
 
 /// A variant of a product (e.g., "Red - Large", "Blue - Medium")
@@ -612,6 +644,7 @@ model EcomOrder {
   shippingZipcode String?
 
   items         EcomOrderItem[]
+  notifications RequestNotification[]
 
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt

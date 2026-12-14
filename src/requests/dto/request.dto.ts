@@ -530,6 +530,17 @@ export class NotificationDto {
     title: string;
     status: RequestStatus;
   };
+
+  @ApiPropertyOptional({ description: "Related e-commerce order ID (if any)" })
+  orderId?: number | null;
+
+  @ApiPropertyOptional({ description: "Related e-commerce order (if any)" })
+  order?: {
+    id: number;
+    status: string;
+    shippingName?: string | null;
+    createdAt: Date;
+  } | null;
 }
 
 export class SendRequestToSpecificDonorDto {

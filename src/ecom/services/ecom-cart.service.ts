@@ -2,13 +2,18 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { AddToCartDto, UpdateCartItemDto } from "../dto/cart.dto";
+import { EcomAnalyticsTrackerService } from "./ecom-analytics-tracker.service";
 
 @Injectable()
 export class EcomCartService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
+  ) {}
 
   private async getOrCreateCart(userId: number) {
     let cart = await this.prisma.ecomCart.findUnique({
@@ -100,13 +105,17 @@ export class EcomCartService {
     });
 
     if (existingItem) {
-      return this.prisma.ecomCartItem.update({
+      const updated = await this.prisma.ecomCartItem.update({
         where: { id: existingItem.id },
         data: { quantity: existingItem.quantity + dto.quantity },
       });
+      this.analyticsTracker
+        ?.recordAddToCart(product.id, product.vendorId)
+        .catch(() => undefined);
+      return updated;
     }
 
-    return this.prisma.ecomCartItem.create({
+    const created = await this.prisma.ecomCartItem.create({
       data: {
         cartId: cart.id,
         productId: dto.productId,
@@ -114,6 +123,10 @@ export class EcomCartService {
         quantity: dto.quantity,
       },
     });
+    this.analyticsTracker
+      ?.recordAddToCart(product.id, product.vendorId)
+      .catch(() => undefined);
+    return created;
   }
 
   async updateItem(userId: number, itemId: number, dto: UpdateCartItemDto) {

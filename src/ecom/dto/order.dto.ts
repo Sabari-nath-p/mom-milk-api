@@ -5,10 +5,11 @@ import {
   IsEnum,
   IsDateString,
   IsInt,
+  IsBoolean,
   Min,
   MaxLength,
 } from "class-validator";
-import { Type } from "class-transformer";
+import { Type, Transform } from "class-transformer";
 import { EcomOrderStatus } from "@prisma/client";
 
 export class PlaceOrderDto {
@@ -160,6 +161,33 @@ export class VendorOrderQueryDto extends OrderQueryDto {
   @IsOptional()
   @IsDateString()
   endDate?: string;
+}
+
+export class VendorNotificationQueryDto {
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number = 1;
+
+  @ApiPropertyOptional({ default: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number = 20;
+
+  @ApiPropertyOptional({
+    description: "Filter to unread notifications only",
+    example: true,
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === "true" ? true : value === "false" ? false : value,
+  )
+  @IsBoolean()
+  unreadOnly?: boolean;
 }
 
 export class OrderTrackingHistoryEntryDto {

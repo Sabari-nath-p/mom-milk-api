@@ -38,6 +38,7 @@ import {
 } from "../dto/vendor.dto";
 import {
   VendorOrderQueryDto,
+  VendorNotificationQueryDto,
   UpdateOrderTrackingDto,
   VendorOrderSummaryDto,
 } from "../dto/order.dto";
@@ -251,6 +252,46 @@ export class VendorController {
       orderId,
       dto,
       false,
+    );
+  }
+
+  // ─── Vendor Notifications ─────────────────────────────────────────────────
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("notifications")
+  @ApiOperation({
+    summary: "[Vendor] Get vendor notification list",
+    description:
+      "Returns paginated order/vendor notifications for the authenticated vendor, including unread count and linked order metadata.",
+  })
+  getVendorNotifications(
+    @Request() req,
+    @Query() query: VendorNotificationQueryDto,
+  ) {
+    return this.ordersService.getVendorNotifications(req.user.id, query);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("notifications/mark-all-read")
+  @ApiOperation({ summary: "[Vendor] Mark all vendor notifications as read" })
+  markAllVendorNotificationsAsRead(@Request() req) {
+    return this.ordersService.markAllVendorNotificationsAsRead(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("notifications/:notificationId/read")
+  @ApiOperation({ summary: "[Vendor] Mark a vendor notification as read" })
+  @ApiParam({ name: "notificationId", type: Number })
+  markVendorNotificationAsRead(
+    @Request() req,
+    @Param("notificationId", ParseIntPipe) notificationId: number,
+  ) {
+    return this.ordersService.markVendorNotificationAsRead(
+      req.user.id,
+      notificationId,
     );
   }
 

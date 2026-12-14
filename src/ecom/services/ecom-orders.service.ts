@@ -13,6 +13,7 @@ import {
   UpdateOrderTrackingDto,
   OrderQueryDto,
   VendorOrderQueryDto,
+  VendorNotificationQueryDto,
 } from "../dto/order.dto";
 import { EcomOrderStatus } from "@prisma/client";
 import { VendorService } from "./vendor.service";
@@ -477,6 +478,11 @@ export class EcomOrdersService {
       }
     });
 
+    // Notify affected vendors asynchronously (non-blocking)
+    this.notifyVendorsOfCancelledOrder(order).catch((err) => {
+      this.logger.error("Failed to notify vendors of cancelled order:", err);
+    });
+
     return { success: true, message: "Order cancelled successfully" };
   }
 
@@ -939,24 +945,21 @@ export class EcomOrdersService {
     return "$";
   }
 
-  /**
-   * Notify each vendor whose products are included in a newly placed order
-   * via email and Firebase push notification.
-   */
-  private async notifyVendorsOfNewOrder(order: any): Promise<void> {
+  private groupOrderItemsByVendor(items: any[] = []): Map<number, any[]> {
     const itemsByVendor = new Map<number, any[]>();
-    for (const item of order.items || []) {
+    for (const item of items) {
       const vendorId = item.product?.vendorId;
       if (!vendorId) continue;
       const list = itemsByVendor.get(vendorId) ?? [];
       list.push(item);
       itemsByVendor.set(vendorId, list);
     }
+    return itemsByVendor;
+  }
 
-    if (itemsByVendor.size === 0) return;
-
-    const vendorIds = Array.from(itemsByVendor.keys());
-    const vendors = await this.prisma.vendor.findMany({
+  private async fetchActiveVendors(vendorIds: number[]) {
+    if (vendorIds.length === 0) return [];
+    return this.prisma.vendor.findMany({
       where: {
         id: { in: vendorIds },
         isActive: true,
@@ -973,7 +976,43 @@ export class EcomOrdersService {
         },
       },
     });
+  }
 
+  private createVendorInAppNotification(data: {
+    userId: number;
+    vendorId: number;
+    title: string;
+    message: string;
+    type: string;
+    orderId: number;
+  }) {
+    return this.prisma.requestNotification
+      .create({
+        data: {
+          userId: data.userId,
+          title: data.title,
+          message: data.message,
+          type: data.type,
+          orderId: data.orderId,
+        },
+      })
+      .catch((err) => {
+        this.logger.warn(
+          `Failed to create in-app notification for vendor ${data.vendorId} (user ${data.userId}):`,
+          err,
+        );
+      });
+  }
+
+  /**
+   * Notify each vendor whose products are included in a newly placed order
+   * via in-app notification list, email, and Firebase push notification.
+   */
+  private async notifyVendorsOfNewOrder(order: any): Promise<void> {
+    const itemsByVendor = this.groupOrderItemsByVendor(order.items);
+    if (itemsByVendor.size === 0) return;
+
+    const vendors = await this.fetchActiveVendors(Array.from(itemsByVendor.keys()));
     if (!vendors || vendors.length === 0) return;
 
     // Batch-resolve currency symbols from vendor zipcodes
@@ -1017,7 +1056,21 @@ export class EcomOrdersService {
         countryByZip.get(vendor.zipcode),
       );
 
-      const tasks: Promise<unknown>[] = [];
+      const itemLabel = vendorItemCount === 1 ? "item" : "items";
+      const notificationTitle = `New Order #${order.id} Received!`;
+      const notificationBody = `${buyerName} ordered ${vendorItemCount} ${itemLabel} (${currencySymbol}${vendorSubtotal.toFixed(2)}) from ${vendor.storeName}`;
+
+      const tasks: Promise<unknown>[] = [
+        // Persist in-app notification in notification list
+        this.createVendorInAppNotification({
+          userId: vendor.user.id,
+          vendorId: vendor.id,
+          title: notificationTitle,
+          message: notificationBody,
+          type: "VENDOR_NEW_ORDER",
+          orderId: order.id,
+        }),
+      ];
 
       // Email notification to vendor
       if (vendor.user.email) {
@@ -1054,14 +1107,13 @@ export class EcomOrdersService {
 
       // Push notification to vendor
       if (vendor.user.fcmToken) {
-        const itemLabel = vendorItemCount === 1 ? "item" : "items";
         tasks.push(
           this.firebaseService
             .sendNotification({
               token: vendor.user.fcmToken,
               notification: {
-                title: `New Order #${order.id} Received!`,
-                body: `${buyerName} ordered ${vendorItemCount} ${itemLabel} (${currencySymbol}${vendorSubtotal.toFixed(2)}) from ${vendor.storeName}`,
+                title: notificationTitle,
+                body: notificationBody,
               },
               data: {
                 type: "VENDOR_NEW_ORDER",
@@ -1084,6 +1136,163 @@ export class EcomOrdersService {
 
       await Promise.allSettled(tasks);
     }
+  }
+
+  /**
+   * Notify each affected vendor when a customer cancels an order
+   * via in-app notification list and FCM push (if available).
+   */
+  private async notifyVendorsOfCancelledOrder(order: any): Promise<void> {
+    const itemsByVendor = this.groupOrderItemsByVendor(order.items);
+    if (itemsByVendor.size === 0) return;
+
+    const vendors = await this.fetchActiveVendors(Array.from(itemsByVendor.keys()));
+    if (!vendors || vendors.length === 0) return;
+
+    for (const vendor of vendors) {
+      if (!vendor.user || !vendor.user.isActive) continue;
+
+      const title = `Order #${order.id} Cancelled`;
+      const body = `Customer cancelled order #${order.id} for ${vendor.storeName}.`;
+
+      const tasks: Promise<unknown>[] = [
+        this.createVendorInAppNotification({
+          userId: vendor.user.id,
+          vendorId: vendor.id,
+          title,
+          message: body,
+          type: "VENDOR_ORDER_CANCELLED",
+          orderId: order.id,
+        }),
+      ];
+
+      if (vendor.user.fcmToken) {
+        tasks.push(
+          this.firebaseService
+            .sendNotification({
+              token: vendor.user.fcmToken,
+              notification: { title, body },
+              data: {
+                type: "VENDOR_ORDER_CANCELLED",
+                orderId: order.id.toString(),
+                vendorId: vendor.id.toString(),
+                storeName: vendor.storeName,
+                clickAction: "VENDOR_ORDER_DETAIL",
+              },
+            })
+            .catch((err) => {
+              this.logger.warn(
+                `Failed to send cancelled order FCM push to vendor ${vendor.id} (user ${vendor.user.id}):`,
+                err,
+              );
+            }),
+        );
+      }
+
+      await Promise.allSettled(tasks);
+    }
+  }
+
+  // ─── Vendor: Notification List ─────────────────────────────────────────────
+
+  private vendorNotificationWhere(userId: number) {
+    return {
+      userId,
+      OR: [{ orderId: { not: null } }, { type: { startsWith: "VENDOR_" } }],
+    };
+  }
+
+  async getVendorNotifications(
+    userId: number,
+    query: VendorNotificationQueryDto = {},
+  ) {
+    const vendor = await this.vendorService.getVendorByUserId(userId);
+    if (!vendor) throw new ForbiddenException("Vendor profile not found");
+
+    const { page = 1, limit = 20, unreadOnly } = query;
+    const skip = (page - 1) * limit;
+    const baseWhere = this.vendorNotificationWhere(userId);
+    const where: any = unreadOnly ? { ...baseWhere, isRead: false } : baseWhere;
+
+    const [notifications, total, unreadCount] = await Promise.all([
+      this.prisma.requestNotification.findMany({
+        where,
+        include: {
+          order: {
+            select: {
+              id: true,
+              status: true,
+              shippingName: true,
+              createdAt: true,
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: limit,
+      }),
+      this.prisma.requestNotification.count({ where }),
+      this.prisma.requestNotification.count({
+        where: { ...baseWhere, isRead: false },
+      }),
+    ]);
+
+    return {
+      data: notifications.map((n) => ({
+        id: n.id,
+        title: n.title,
+        message: n.message,
+        type: n.type,
+        isRead: n.isRead,
+        sentAt: n.sentAt,
+        createdAt: n.createdAt,
+        orderId: n.orderId,
+        order: n.order,
+      })),
+      unreadCount,
+      pagination: {
+        currentPage: page,
+        totalPages: Math.ceil(total / limit),
+        totalItems: total,
+        itemsPerPage: limit,
+      },
+    };
+  }
+
+  async markVendorNotificationAsRead(userId: number, notificationId: number) {
+    const vendor = await this.vendorService.getVendorByUserId(userId);
+    if (!vendor) throw new ForbiddenException("Vendor profile not found");
+
+    const notification = await this.prisma.requestNotification.findFirst({
+      where: {
+        id: notificationId,
+        ...this.vendorNotificationWhere(userId),
+      },
+    });
+    if (!notification) throw new NotFoundException("Notification not found");
+
+    return this.prisma.requestNotification.update({
+      where: { id: notificationId },
+      data: { isRead: true },
+    });
+  }
+
+  async markAllVendorNotificationsAsRead(userId: number) {
+    const vendor = await this.vendorService.getVendorByUserId(userId);
+    if (!vendor) throw new ForbiddenException("Vendor profile not found");
+
+    const result = await this.prisma.requestNotification.updateMany({
+      where: {
+        ...this.vendorNotificationWhere(userId),
+        isRead: false,
+      },
+      data: { isRead: true },
+    });
+
+    return {
+      success: true,
+      updatedCount: result.count,
+    };
   }
 
   // ─── Vendor: Orders Summary / Dashboard Stats ───────────────────────────────

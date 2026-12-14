@@ -1099,6 +1099,14 @@ export class RequestService {
               status: true,
             },
           },
+          order: {
+            select: {
+              id: true,
+              status: true,
+              shippingName: true,
+              createdAt: true,
+            },
+          },
         },
         orderBy: { createdAt: "desc" },
         skip,
@@ -1425,6 +1433,8 @@ export class RequestService {
       sentAt: notification.sentAt,
       createdAt: notification.createdAt,
       request: notification.request,
+      orderId: notification.orderId ?? null,
+      order: notification.order ?? null,
     };
   }
 
