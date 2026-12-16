@@ -365,7 +365,7 @@ CREATE TABLE `ecom_shipping_rate_rules` (
     `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updatedAt` DATETIME(3) NOT NULL,
 
-    INDEX `ecom_shipping_rate_rules_shippingMethodId_countryCode_isActive_idx`(`shippingMethodId`, `countryCode`, `isActive`),
+    INDEX `ecom_shipping_rate_rules_method_country_active_idx`(`shippingMethodId`, `countryCode`, `isActive`),
     PRIMARY KEY (`id`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -519,7 +519,7 @@ WHERE v.`primaryCountryCode` IS NOT NULL;
 
 -- Backfill default warehouse for existing vendors that have primaryCountryCode resolved
 INSERT IGNORE INTO `vendor_warehouses` (`vendorId`, `name`, `code`, `countryCode`, `postalCode`, `addressLine1`, `isDefault`, `isActive`, `createdAt`, `updatedAt`)
-SELECT v.`id`, CONCAT(v.`storeName`, ' Default Warehouse'), 'DEFAULT', v.`primaryCountryCode`, v.`zipcode`, COALESCE(v.`address`, v.`zipcode`), true, true, NOW(3), NOW(3)
+SELECT v.`id`, LEFT(CONCAT(v.`storeName`, ' Default Warehouse'), 191), 'DEFAULT', v.`primaryCountryCode`, v.`zipcode`, LEFT(COALESCE(v.`address`, v.`zipcode`), 191), true, true, NOW(3), NOW(3)
 FROM `vendors` v
 WHERE v.`primaryCountryCode` IS NOT NULL;
 

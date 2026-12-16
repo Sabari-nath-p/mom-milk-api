@@ -1141,7 +1141,7 @@ model ShippingRateRule {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([shippingMethodId, countryCode, isActive])
+  @@index([shippingMethodId, countryCode, isActive], map: "ecom_shipping_rate_rules_method_country_active_idx")
   @@map("ecom_shipping_rate_rules")
 }
 
