@@ -23,7 +23,6 @@ import {
 import { VendorService } from "./vendor.service";
 import { EcomAnalyticsTrackerService } from "./ecom-analytics-tracker.service";
 import { ProductMarketService } from "./product-market.service";
-import { DeliveryEligibilityService } from "./delivery-eligibility.service";
 
 const VARIANT_INCLUDE = {
   images: { orderBy: { sortOrder: "asc" as const } },
@@ -41,7 +40,6 @@ const PRODUCT_INCLUDE = {
     },
   },
   category: { select: { id: true, name: true } },
-  shippingProfile: true,
   markets: {
     where: { isActive: true },
     orderBy: { countryCode: "asc" as const },
@@ -66,7 +64,6 @@ export class EcomProductsService {
     private vendorService: VendorService,
     @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
     @Optional() private productMarketService?: ProductMarketService,
-    @Optional() private deliveryEligibilityService?: DeliveryEligibilityService,
   ) {}
 
   // ─── Categories (Admin) ───────────────────────────────────────────────────
@@ -109,14 +106,8 @@ export class EcomProductsService {
       images,
       variants,
       markets,
-      inventories,
-      restrictions,
       basePrice,
       originCountryCode,
-      weightKg,
-      lengthCm,
-      widthCm,
-      heightCm,
       ...productData
     } = dto;
 
@@ -125,17 +116,6 @@ export class EcomProductsService {
       throw new BadRequestException(
         "basePrice or at least one market price is required",
       );
-    }
-
-    if (productData.shippingProfileId !== undefined) {
-      const profile = await this.prisma.shippingProfile.findUnique({
-        where: { id: productData.shippingProfileId },
-      });
-      if (!profile || profile.vendorId !== vendor.id) {
-        throw new ForbiddenException(
-          "Invalid shippingProfileId for your vendor account",
-        );
-      }
     }
 
     const normalizedOriginCountry = originCountryCode
@@ -152,18 +132,6 @@ export class EcomProductsService {
       ...(normalizedOriginCountry && {
         originCountryCode: normalizedOriginCountry,
       }),
-      ...(weightKg !== undefined && {
-        weightKg: new Prisma.Decimal(weightKg.toFixed(3)),
-      }),
-      ...(lengthCm !== undefined && {
-        lengthCm: new Prisma.Decimal(lengthCm.toFixed(2)),
-      }),
-      ...(widthCm !== undefined && {
-        widthCm: new Prisma.Decimal(widthCm.toFixed(2)),
-      }),
-      ...(heightCm !== undefined && {
-        heightCm: new Prisma.Decimal(heightCm.toFixed(2)),
-      }),
       ...(normalizedProductImages && {
         images: { create: normalizedProductImages },
       }),
@@ -171,11 +139,9 @@ export class EcomProductsService {
 
     const hasPostCreateRelations =
       (dto.hasVariants && variants && variants.length > 0) ||
-      (markets && markets.length > 0) ||
-      (inventories && inventories.length > 0) ||
-      (restrictions && restrictions.length > 0);
+      (markets && markets.length > 0);
 
-    if (!hasPostCreateRelations && (!vendor.primaryCountryCode || !this.productMarketService)) {
+    if (!hasPostCreateRelations) {
       return this.prisma.ecomProduct.create({
         data: productCreatePayload,
         include: PRODUCT_INCLUDE,
@@ -189,32 +155,13 @@ export class EcomProductsService {
 
       if (dto.hasVariants && variants && variants.length > 0) {
         for (const variantDto of variants) {
-          const {
-            images: variantImages,
-            weightKg: vWeightKg,
-            lengthCm: vLengthCm,
-            widthCm: vWidthCm,
-            heightCm: vHeightCm,
-            ...variantData
-          } = variantDto;
+          const { images: variantImages, ...variantData } = variantDto;
           const normalizedVariantImages = this.normalizeImages(variantImages);
 
           await tx.ecomProductVariant.create({
             data: {
               ...variantData,
               productId: product.id,
-              ...(vWeightKg !== undefined && {
-                weightKg: new Prisma.Decimal(vWeightKg.toFixed(3)),
-              }),
-              ...(vLengthCm !== undefined && {
-                lengthCm: new Prisma.Decimal(vLengthCm.toFixed(2)),
-              }),
-              ...(vWidthCm !== undefined && {
-                widthCm: new Prisma.Decimal(vWidthCm.toFixed(2)),
-              }),
-              ...(vHeightCm !== undefined && {
-                heightCm: new Prisma.Decimal(vHeightCm.toFixed(2)),
-              }),
               ...(normalizedVariantImages && {
                 images: {
                   create: normalizedVariantImages.map((img) => ({
@@ -228,52 +175,12 @@ export class EcomProductsService {
         }
       }
 
-      if (this.productMarketService) {
-        if (markets && markets.length > 0) {
-          await this.productMarketService.upsertProductMarketsInternal(
-            product.id,
-            markets,
-            tx,
-          );
-        } else if (markets === undefined && vendor.primaryCountryCode) {
-          // Legacy callers rely on the product being sellable in the vendor's primary country
-          const country = await tx.country?.findUnique?.({
-            where: { code: vendor.primaryCountryCode },
-          });
-          if (country && country.isActive) {
-            await this.productMarketService.upsertProductMarketsInternal(
-              product.id,
-              [{ countryCode: country.code, price: resolvedBasePrice }],
-              tx,
-            );
-          }
-        }
-
-        if (inventories && inventories.length > 0) {
-          await this.productMarketService.upsertProductInventoriesInternal(
-            product.id,
-            vendor.id,
-            inventories,
-            tx,
-          );
-        }
-      }
-
-      if (restrictions && restrictions.length > 0 && tx.productRestriction) {
-        for (const r of restrictions) {
-          await tx.productRestriction.create({
-            data: {
-              productId: product.id,
-              countryCode: r.countryCode.trim().toUpperCase(),
-              regionCode: r.regionCode?.trim(),
-              cityName: r.cityName?.trim(),
-              postalCode: r.postalCode?.trim(),
-              restrictionType: r.restrictionType?.trim() || "RESTRICTED",
-              reason: r.reason?.trim(),
-              isActive: r.isActive ?? true,
-            },
-          });
-        }
+      if (this.productMarketService && markets && markets.length > 0) {
+        await this.productMarketService.upsertProductMarketsInternal(
+          product.id,
+          markets,
+          tx,
+        );
       }
 
       return tx.ecomProduct.findUniqueOrThrow({
@@ -284,35 +191,9 @@ export class EcomProductsService {
   }
 
   async update(userId: number, productId: number, dto: UpdateProductDto) {
-    const { vendor } = await this.vendorService.ensureVendorOwnsProduct(
-      userId,
-      productId,
-    );
+    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
 
-    const {
-      images,
-      variants,
-      markets,
-      inventories,
-      restrictions,
-      originCountryCode,
-      weightKg,
-      lengthCm,
-      widthCm,
-      heightCm,
-      ...productData
-    } = dto;
-
-    if (productData.shippingProfileId !== undefined) {
-      const profile = await this.prisma.shippingProfile.findUnique({
-        where: { id: productData.shippingProfileId },
-      });
-      if (!profile || profile.vendorId !== vendor.id) {
-        throw new ForbiddenException(
-          "Invalid shippingProfileId for your vendor account",
-        );
-      }
-    }
+    const { images, variants, markets, originCountryCode, ...productData } = dto;
 
     return this.prisma.$transaction(async (tx) => {
       await tx.ecomProduct.update({
@@ -322,37 +203,15 @@ export class EcomProductsService {
           ...(originCountryCode !== undefined && {
             originCountryCode: originCountryCode.trim().toUpperCase(),
           }),
-          ...(weightKg !== undefined && {
-            weightKg: new Prisma.Decimal(weightKg.toFixed(3)),
-          }),
-          ...(lengthCm !== undefined && {
-            lengthCm: new Prisma.Decimal(lengthCm.toFixed(2)),
-          }),
-          ...(widthCm !== undefined && {
-            widthCm: new Prisma.Decimal(widthCm.toFixed(2)),
-          }),
-          ...(heightCm !== undefined && {
-            heightCm: new Prisma.Decimal(heightCm.toFixed(2)),
-          }),
         },
       });
 
-      if (this.productMarketService) {
-        if (markets && markets.length > 0) {
-          await this.productMarketService.upsertProductMarketsInternal(
-            productId,
-            markets,
-            tx,
-          );
-        }
-        if (inventories && inventories.length > 0) {
-          await this.productMarketService.upsertProductInventoriesInternal(
-            productId,
-            vendor.id,
-            inventories,
-            tx,
-          );
-        }
+      if (this.productMarketService && markets && markets.length > 0) {
+        await this.productMarketService.upsertProductMarketsInternal(
+          productId,
+          markets,
+          tx,
+        );
       }
 
       return tx.ecomProduct.findUniqueOrThrow({
@@ -369,11 +228,8 @@ export class EcomProductsService {
 
   async findOne(
     id: number,
-    destination?: {
+    query?: {
       country?: string;
-      region?: string;
-      city?: string;
-      zipcode?: string;
       variantId?: number;
       quantity?: number;
     },
@@ -404,27 +260,22 @@ export class EcomProductsService {
       ?.recordView(product.id, product.vendorId)
       .catch(() => undefined);
 
-    if (destination?.country && this.deliveryEligibilityService) {
-      const eligibility =
-        await this.deliveryEligibilityService.checkProductEligibility({
+    if (query?.country && this.productMarketService) {
+      const availability =
+        await this.productMarketService.checkProductAvailability({
           productId: product.id,
-          variantId: destination.variantId,
-          quantity: destination.quantity ?? 1,
-          destination: {
-            countryCode: destination.country,
-            regionCode: destination.region,
-            cityName: destination.city,
-            postalCode: destination.zipcode,
-          },
+          countryCode: query.country,
+          variantId: query.variantId,
+          quantity: query.quantity ?? 1,
         });
 
       return {
         ...product,
-        displayPrice: eligibility.marketPriceNumber ?? product.basePrice,
-        currency: eligibility.currency ?? null,
-        deliveryAvailability: {
-          ...eligibility,
-          requiresLocationSelection: false,
+        displayPrice: availability.marketPriceNumber ?? product.basePrice,
+        currency: availability.currency ?? null,
+        marketAvailability: {
+          ...availability,
+          requiresCountrySelection: false,
         },
       };
     }
@@ -432,12 +283,11 @@ export class EcomProductsService {
     return {
       ...product,
       displayPrice: product.basePrice,
-      deliveryAvailability: {
-        deliverable: null,
-        reason: "DESTINATION_NOT_SELECTED",
-        requiresLocationSelection: true,
-        message:
-          "Select a delivery destination to verify product eligibility and market pricing",
+      marketAvailability: {
+        available: null,
+        reason: "COUNTRY_NOT_SELECTED",
+        requiresCountrySelection: true,
+        message: "Please select a country to view availability and local pricing",
       },
     };
   }
@@ -449,9 +299,7 @@ export class EcomProductsService {
       vendorId,
       zipcode,
       country,
-      region,
-      city,
-      includeUndeliverable = false,
+      includeUnavailable = false,
       brand,
       sortBy = "newest",
       radiusKm = 50,
@@ -462,8 +310,8 @@ export class EcomProductsService {
     } = query;
     const skip = (page - 1) * limit;
 
-    // 1. International destination-aware listing mode (?country=US&region=CA&zipcode=90001)
-    if (country && this.deliveryEligibilityService) {
+    // 1. Country-based market filtering mode (?country=US)
+    if (country && this.productMarketService) {
       const countryCode = country.trim().toUpperCase();
       const baseWhere: any = {
         isActive: true,
@@ -472,7 +320,7 @@ export class EcomProductsService {
         ...(categoryId && { categoryId }),
         ...(vendorId && { vendorId }),
         ...(brand && { brand: { contains: brand } }),
-        ...(!includeUndeliverable && {
+        ...(!includeUnavailable && {
           markets: {
             some: {
               countryCode,
@@ -508,37 +356,31 @@ export class EcomProductsService {
         take: 500,
       });
 
-      const eligibilityMap =
-        await this.deliveryEligibilityService.checkProductsEligibilityBatch(
+      const availabilityMap =
+        await this.productMarketService.checkProductsAvailabilityBatch(
           candidates.map((p) => p.id),
-          {
-            countryCode,
-            regionCode: region,
-            cityName: city,
-            postalCode: zipcode,
-          },
+          countryCode,
         );
 
       let enriched = candidates
         .map((product) => {
-          const elig = eligibilityMap.get(product.id);
-          const marketPrice = elig?.marketPriceNumber ?? product.basePrice;
+          const avail = availabilityMap.get(product.id);
+          const marketPrice = avail?.marketPriceNumber ?? product.basePrice;
           return {
             ...product,
             displayPrice: marketPrice,
-            currency: elig?.currency ?? null,
-            deliveryAvailability: {
-              deliverable: elig?.deliverable ?? false,
-              reason: elig?.reason ?? "INVALID_DESTINATION",
-              message: elig?.message ?? "Delivery eligibility unavailable",
-              warehouseId: elig?.warehouseId ?? null,
-              availableStock: elig?.availableStock ?? 0,
-              requiresLocationSelection: false,
+            currency: avail?.currency ?? null,
+            marketAvailability: {
+              available: avail?.available ?? false,
+              reason: avail?.reason ?? "INVALID_COUNTRY",
+              message: avail?.message ?? "Availability unavailable",
+              availableStock: avail?.availableStock ?? 0,
+              requiresCountrySelection: false,
             },
           };
         })
         .filter((item) => {
-          if (!includeUndeliverable && !item.deliveryAvailability.deliverable) {
+          if (!includeUnavailable && !item.marketAvailability.available) {
             return false;
           }
           if (
@@ -579,14 +421,9 @@ export class EcomProductsService {
 
       return {
         data: pageItems,
-        destinationSelected: true,
-        destination: {
-          countryCode,
-          regionCode: region?.trim() || null,
-          cityName: city?.trim() || null,
-          postalCode: zipcode?.trim() || null,
-        },
-        selectDeliveryLocationPrompt: false,
+        countrySelected: true,
+        selectedCountry: countryCode,
+        selectCountryPrompt: false,
         pagination: {
           currentPage: page,
           totalPages: Math.ceil(total / limit),
@@ -598,7 +435,7 @@ export class EcomProductsService {
       };
     }
 
-    // 2. Legacy location filter (zipcode radius) or no location selected
+    // 2. Legacy location filter (zipcode radius) or no country selected
     let zipcodeFilter: string[] | undefined;
     if (zipcode) {
       const nearby = await this.geoService.findNearbyZipCodes(
@@ -659,20 +496,23 @@ export class EcomProductsService {
       ...(zipcode
         ? {}
         : {
-            deliveryAvailability: {
-              deliverable: null,
-              reason: "DESTINATION_NOT_SELECTED",
-              requiresLocationSelection: true,
+            marketAvailability: {
+              available: null,
+              reason: "COUNTRY_NOT_SELECTED",
+              requiresCountrySelection: true,
               message:
-                "Select a delivery location to verify whether this product can be delivered to your address",
+                "Please select a country to verify availability and local pricing",
             },
           }),
     }));
 
     return {
       data: mapped,
-      destinationSelected: Boolean(zipcode),
-      selectDeliveryLocationPrompt: !zipcode,
+      countrySelected: false,
+      selectCountryPrompt: !zipcode,
+      promptMessage: zipcode
+        ? undefined
+        : "Please select a country to view market-specific products and prices",
       pagination: {
         currentPage: page,
         totalPages: Math.ceil(total / limit),
@@ -691,7 +531,7 @@ export class EcomProductsService {
       case "price_desc":
         return { basePrice: "desc" };
       case "rating":
-        return [{ avgRating: "desc" }, { createdAt: "desc" }];
+        return [{ averageRating: "desc" }, { createdAt: "desc" }];
       case "newest":
       default:
         return { createdAt: "desc" };
@@ -710,25 +550,13 @@ export class EcomProductsService {
         "This product does not support variants. Set hasVariants=true first.",
       );
 
-    const { images, weightKg, lengthCm, widthCm, heightCm, ...variantData } = dto;
+    const { images, ...variantData } = dto;
     const normalizedImages = this.normalizeImages(images);
 
     return this.prisma.ecomProductVariant.create({
       data: {
         productId,
         ...variantData,
-        ...(weightKg !== undefined && {
-          weightKg: new Prisma.Decimal(weightKg.toFixed(3)),
-        }),
-        ...(lengthCm !== undefined && {
-          lengthCm: new Prisma.Decimal(lengthCm.toFixed(2)),
-        }),
-        ...(widthCm !== undefined && {
-          widthCm: new Prisma.Decimal(widthCm.toFixed(2)),
-        }),
-        ...(heightCm !== undefined && {
-          heightCm: new Prisma.Decimal(heightCm.toFixed(2)),
-        }),
         ...(normalizedImages && {
           images: {
             create: normalizedImages.map((img) => ({
@@ -754,7 +582,7 @@ export class EcomProductsService {
     });
     if (!variant) throw new NotFoundException("Variant not found");
 
-    const { images, weightKg, lengthCm, widthCm, heightCm, ...variantData } = dto;
+    const { images, ...variantData } = dto;
     const normalizedImages = this.normalizeImages(images);
 
     const imagesUpdate =
@@ -776,18 +604,6 @@ export class EcomProductsService {
       where: { id: variantId },
       data: {
         ...variantData,
-        ...(weightKg !== undefined && {
-          weightKg: new Prisma.Decimal(weightKg.toFixed(3)),
-        }),
-        ...(lengthCm !== undefined && {
-          lengthCm: new Prisma.Decimal(lengthCm.toFixed(2)),
-        }),
-        ...(widthCm !== undefined && {
-          widthCm: new Prisma.Decimal(widthCm.toFixed(2)),
-        }),
-        ...(heightCm !== undefined && {
-          heightCm: new Prisma.Decimal(heightCm.toFixed(2)),
-        }),
         ...(imagesUpdate !== undefined && { images: imagesUpdate }),
       },
       include: VARIANT_INCLUDE,

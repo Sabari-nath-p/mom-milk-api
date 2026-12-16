@@ -9,10 +9,6 @@ import { FirebaseModule } from "../firebase/firebase.module";
 import { VendorService } from "./services/vendor.service";
 import { VendorMarketService } from "./services/vendor-market.service";
 import { ProductMarketService } from "./services/product-market.service";
-import { DeliveryEligibilityService } from "./services/delivery-eligibility.service";
-import { CarrierRegistryService } from "./carriers/carrier-registry.service";
-import { ShippingCalculationService } from "./services/shipping-calculation.service";
-import { ShipmentsService } from "./services/shipments.service";
 import { EcomProductsService } from "./services/ecom-products.service";
 import { EcomCartService } from "./services/ecom-cart.service";
 import { EcomOrdersService } from "./services/ecom-orders.service";
@@ -45,10 +41,6 @@ import { EcomReviewsController } from "./controllers/ecom-reviews.controller";
     VendorService,
     VendorMarketService,
     ProductMarketService,
-    DeliveryEligibilityService,
-    CarrierRegistryService,
-    ShippingCalculationService,
-    ShipmentsService,
     EcomProductsService,
     EcomCartService,
     EcomOrdersService,
@@ -59,10 +51,6 @@ import { EcomReviewsController } from "./controllers/ecom-reviews.controller";
     VendorService,
     VendorMarketService,
     ProductMarketService,
-    DeliveryEligibilityService,
-    CarrierRegistryService,
-    ShippingCalculationService,
-    ShipmentsService,
     EcomOrdersService,
     EcomAnalyticsTrackerService,
   ],

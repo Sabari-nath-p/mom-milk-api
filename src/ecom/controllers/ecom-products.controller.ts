@@ -23,7 +23,6 @@ import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { EcomProductsService } from "../services/ecom-products.service";
 import { ProductMarketService } from "../services/product-market.service";
-import { DeliveryEligibilityService } from "../services/delivery-eligibility.service";
 import {
   CreateProductDto,
   UpdateProductDto,
@@ -36,13 +35,10 @@ import {
   AddVariantImagesDto,
   UpsertProductMarketsDto,
   UpdateProductMarketDto,
-  UpsertProductInventoriesDto,
-  AssignShippingProfileDto,
-  CreateProductRestrictionDto,
   AdminApproveProductDto,
   AdminApproveProductMarketDto,
-  ProductDestinationQueryDto,
-  CheckEligibilityBatchDto,
+  ProductCountryQueryDto,
+  CheckAvailabilityBatchDto,
 } from "../dto/product.dto";
 
 @ApiTags("E-Commerce / Products")
@@ -51,7 +47,6 @@ export class EcomProductsController {
   constructor(
     private readonly productsService: EcomProductsService,
     private readonly productMarketService: ProductMarketService,
-    private readonly deliveryEligibilityService: DeliveryEligibilityService,
   ) {}
 
   // ─── Categories (Public read, Admin write) ────────────────────────────────
@@ -103,66 +98,51 @@ export class EcomProductsController {
 
   @Get("products/:id")
   @ApiOperation({
-    summary: "Get product detail with variants, reviews, and optional destination eligibility",
+    summary: "Get product detail with variants, reviews, and optional market price/availability",
   })
   @ApiParam({ name: "id", type: Number })
   findOne(
     @Param("id", ParseIntPipe) id: number,
-    @Query() destination: ProductDestinationQueryDto,
+    @Query() query: ProductCountryQueryDto,
   ) {
-    return this.productsService.findOne(id, destination);
+    return this.productsService.findOne(id, query);
   }
 
-  @Get("products/:id/eligibility")
+  @Get("products/:id/availability")
   @ApiOperation({
-    summary: "Check delivery eligibility, warehouse availability, and local market price for a product",
+    summary: "Check country market availability, stock, and local price for a product",
   })
   @ApiParam({ name: "id", type: Number })
-  checkProductEligibility(
+  checkProductAvailability(
     @Param("id", ParseIntPipe) productId: number,
-    @Query() query: ProductDestinationQueryDto,
+    @Query() query: ProductCountryQueryDto,
   ) {
-    return this.deliveryEligibilityService.checkProductEligibility({
+    return this.productMarketService.checkProductAvailability({
       productId,
+      countryCode: query.country,
       variantId: query.variantId,
       quantity: query.quantity ?? 1,
-      destination: {
-        countryCode: query.country,
-        regionCode: query.region,
-        cityName: query.city,
-        postalCode: query.zipcode,
-      },
     });
   }
 
-  @Post("eligibility/check")
+  @Post("availability/check")
   @ApiOperation({
-    summary: "Check delivery eligibility for multiple products/variants at a destination",
+    summary: "Check country market availability for multiple products/variants",
   })
-  async checkEligibilityBatch(@Body() dto: CheckEligibilityBatchDto) {
+  async checkAvailabilityBatch(@Body() dto: CheckAvailabilityBatchDto) {
     const results = await Promise.all(
       dto.items.map((item) =>
-        this.deliveryEligibilityService.checkProductEligibility({
+        this.productMarketService.checkProductAvailability({
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity ?? 1,
-          destination: {
-            countryCode: dto.countryCode,
-            regionCode: dto.regionCode,
-            cityName: dto.cityName,
-            postalCode: dto.postalCode,
-          },
+          countryCode: dto.countryCode,
         }),
       ),
     );
     return {
-      destination: {
-        countryCode: dto.countryCode.trim().toUpperCase(),
-        regionCode: dto.regionCode?.trim() || null,
-        cityName: dto.cityName?.trim() || null,
-        postalCode: dto.postalCode?.trim() || null,
-      },
-      allDeliverable: results.every((r) => r.deliverable),
+      countryCode: dto.countryCode.trim().toUpperCase(),
+      allAvailable: results.every((r) => r.available),
       items: results,
     };
   }
@@ -359,95 +339,6 @@ export class EcomProductsController {
       req.user.id,
       productId,
       countryCode,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Get("products/:id/inventory")
-  @ApiOperation({ summary: "[Vendor] Get warehouse inventory for a product" })
-  getProductInventory(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-  ) {
-    return this.productMarketService.getProductInventory(req.user.id, productId);
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Put("products/:id/inventory")
-  @ApiOperation({ summary: "[Vendor] Upsert warehouse inventory for product and variants" })
-  upsertProductInventory(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-    @Body() dto: UpsertProductInventoriesDto,
-  ) {
-    return this.productMarketService.upsertProductInventories(
-      req.user.id,
-      productId,
-      dto.inventories,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Get("products/:id/restrictions")
-  @ApiOperation({ summary: "[Vendor] List product shipping restrictions" })
-  listProductRestrictions(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-  ) {
-    return this.productMarketService.listProductRestrictions(
-      req.user.id,
-      productId,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Post("products/:id/restrictions")
-  @ApiOperation({ summary: "[Vendor] Add a product shipping restriction" })
-  addProductRestriction(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-    @Body() dto: CreateProductRestrictionDto,
-  ) {
-    return this.productMarketService.addProductRestriction(
-      req.user.id,
-      productId,
-      dto,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Delete("products/:id/restrictions/:restrictionId")
-  @ApiOperation({ summary: "[Vendor] Delete a product shipping restriction" })
-  deleteProductRestriction(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-    @Param("restrictionId", ParseIntPipe) restrictionId: number,
-  ) {
-    return this.productMarketService.deleteProductRestriction(
-      req.user.id,
-      productId,
-      restrictionId,
-    );
-  }
-
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @Patch("products/:id/shipping-profile")
-  @ApiOperation({ summary: "[Vendor] Assign or clear a reusable shipping profile" })
-  assignShippingProfile(
-    @Request() req,
-    @Param("id", ParseIntPipe) productId: number,
-    @Body() dto: AssignShippingProfileDto,
-  ) {
-    return this.productMarketService.assignShippingProfile(
-      req.user.id,
-      productId,
-      dto,
     );
   }
 

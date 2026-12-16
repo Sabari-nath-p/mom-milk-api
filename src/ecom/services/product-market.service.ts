@@ -1,23 +1,51 @@
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { Prisma } from "@prisma/client";
+import {
+  Prisma,
+  ProductApprovalStatus,
+  VendorApprovalStatus,
+} from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { VendorService } from "./vendor.service";
 import {
   AdminApproveProductDto,
   AdminApproveProductMarketDto,
-  AssignShippingProfileDto,
-  CreateProductRestrictionDto,
-  CreateShippingProfileDto,
-  ProductInventoryItemDto,
   ProductMarketInputDto,
   UpdateProductMarketDto,
-  UpdateShippingProfileDto,
 } from "../dto/product-market.dto";
+
+export type MarketAvailabilityReason =
+  | "AVAILABLE"
+  | "COUNTRY_NOT_SELECTED"
+  | "INVALID_COUNTRY"
+  | "PRODUCT_NOT_FOUND"
+  | "PRODUCT_INACTIVE"
+  | "PRODUCT_UNAPPROVED"
+  | "VENDOR_INACTIVE"
+  | "VENDOR_UNAPPROVED"
+  | "VENDOR_MARKET_INACTIVE"
+  | "MARKET_NOT_AVAILABLE"
+  | "MARKET_UNAPPROVED"
+  | "MIN_ORDER_QTY_NOT_MET"
+  | "MAX_ORDER_QTY_EXCEEDED"
+  | "OUT_OF_STOCK";
+
+export interface ProductMarketAvailabilityResult {
+  available: boolean;
+  reason: MarketAvailabilityReason;
+  message: string;
+  productId: number;
+  variantId?: number | null;
+  vendorId?: number;
+  countryCode?: string;
+  availableStock?: number;
+  marketPrice?: string;
+  marketPriceNumber?: number;
+  currency?: string;
+}
 
 @Injectable()
 export class ProductMarketService {
@@ -34,209 +62,14 @@ export class ProductMarketService {
     const code = this.normalizeCode(countryCode);
     const country = await this.prisma.country.findUnique({ where: { code } });
     if (!country || !country.isActive) {
-      throw new BadRequestException(`Country '${code}' is not supported or is inactive`);
+      throw new BadRequestException(
+        `Country '${code}' is not supported or is inactive`,
+      );
     }
     return country;
   }
 
-  private async syncLegacyStockTotals(
-    tx: Prisma.TransactionClient,
-    productId: number,
-  ) {
-    const product = await tx.ecomProduct.findUnique({
-      where: { id: productId },
-      select: { hasVariants: true },
-    });
-    if (!product) return;
-
-    const rows = await tx.productInventory.findMany({
-      where: { productId, isActive: true },
-      select: { variantId: true, quantity: true, reservedQuantity: true },
-    });
-
-    if (rows.length === 0) return;
-
-    const variantTotals = new Map<number, number>();
-    let baseProductTotal = 0;
-
-    for (const row of rows) {
-      const available = Math.max(0, row.quantity - row.reservedQuantity);
-      if (row.variantId !== null) {
-        variantTotals.set(
-          row.variantId,
-          (variantTotals.get(row.variantId) ?? 0) + available,
-        );
-      } else {
-        baseProductTotal += available;
-      }
-    }
-
-    for (const [variantId, total] of variantTotals.entries()) {
-      await tx.ecomProductVariant.update({
-        where: { id: variantId },
-        data: { stock: total },
-      });
-    }
-
-    const totalProductStock = product.hasVariants
-      ? Array.from(variantTotals.values()).reduce((sum, n) => sum + n, 0) +
-        baseProductTotal
-      : baseProductTotal;
-
-    await tx.ecomProduct.update({
-      where: { id: productId },
-      data: { stock: totalProductStock },
-    });
-  }
-
-  // ─── Shipping Profiles (Vendor-scoped) ─────────────────────────────────────
-
-  async listShippingProfiles(vendorId: number) {
-    return this.prisma.shippingProfile.findMany({
-      where: { vendorId },
-      orderBy: [{ isDefault: "desc" }, { id: "asc" }],
-    });
-  }
-
-  async createShippingProfile(vendorId: number, dto: CreateShippingProfileDto) {
-    return this.prisma.$transaction(async (tx) => {
-      if (dto.isDefault) {
-        await tx.shippingProfile.updateMany({
-          where: { vendorId, isDefault: true },
-          data: { isDefault: false },
-        });
-      }
-
-      return tx.shippingProfile.create({
-        data: {
-          vendorId,
-          name: dto.name.trim(),
-          description: dto.description?.trim(),
-          ...(dto.defaultWeightKg !== undefined && {
-            defaultWeightKg: new Prisma.Decimal(dto.defaultWeightKg.toFixed(3)),
-          }),
-          ...(dto.defaultLengthCm !== undefined && {
-            defaultLengthCm: new Prisma.Decimal(dto.defaultLengthCm.toFixed(2)),
-          }),
-          ...(dto.defaultWidthCm !== undefined && {
-            defaultWidthCm: new Prisma.Decimal(dto.defaultWidthCm.toFixed(2)),
-          }),
-          ...(dto.defaultHeightCm !== undefined && {
-            defaultHeightCm: new Prisma.Decimal(dto.defaultHeightCm.toFixed(2)),
-          }),
-          dimensionalDivisor: dto.dimensionalDivisor ?? 5000,
-          isFragile: dto.isFragile ?? false,
-          isOversized: dto.isOversized ?? false,
-          requiresColdChain: dto.requiresColdChain ?? false,
-          hazmatClass: dto.hazmatClass?.trim(),
-          handlingFee: new Prisma.Decimal((dto.handlingFee ?? 0).toFixed(2)),
-          isDefault: dto.isDefault ?? false,
-          isActive: dto.isActive ?? true,
-        },
-      });
-    });
-  }
-
-  async updateShippingProfile(
-    vendorId: number,
-    profileId: number,
-    dto: UpdateShippingProfileDto,
-  ) {
-    const existing = await this.prisma.shippingProfile.findUnique({
-      where: { id: profileId },
-    });
-    if (!existing || existing.vendorId !== vendorId) {
-      throw new NotFoundException(`Shipping profile #${profileId} not found`);
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      if (dto.isDefault) {
-        await tx.shippingProfile.updateMany({
-          where: { vendorId, isDefault: true, NOT: { id: profileId } },
-          data: { isDefault: false },
-        });
-      }
-
-      return tx.shippingProfile.update({
-        where: { id: profileId },
-        data: {
-          ...(dto.name !== undefined && { name: dto.name.trim() }),
-          ...(dto.description !== undefined && {
-            description: dto.description.trim(),
-          }),
-          ...(dto.defaultWeightKg !== undefined && {
-            defaultWeightKg: new Prisma.Decimal(dto.defaultWeightKg.toFixed(3)),
-          }),
-          ...(dto.defaultLengthCm !== undefined && {
-            defaultLengthCm: new Prisma.Decimal(dto.defaultLengthCm.toFixed(2)),
-          }),
-          ...(dto.defaultWidthCm !== undefined && {
-            defaultWidthCm: new Prisma.Decimal(dto.defaultWidthCm.toFixed(2)),
-          }),
-          ...(dto.defaultHeightCm !== undefined && {
-            defaultHeightCm: new Prisma.Decimal(dto.defaultHeightCm.toFixed(2)),
-          }),
-          ...(dto.dimensionalDivisor !== undefined && {
-            dimensionalDivisor: dto.dimensionalDivisor,
-          }),
-          ...(dto.isFragile !== undefined && { isFragile: dto.isFragile }),
-          ...(dto.isOversized !== undefined && { isOversized: dto.isOversized }),
-          ...(dto.requiresColdChain !== undefined && {
-            requiresColdChain: dto.requiresColdChain,
-          }),
-          ...(dto.hazmatClass !== undefined && {
-            hazmatClass: dto.hazmatClass.trim(),
-          }),
-          ...(dto.handlingFee !== undefined && {
-            handlingFee: new Prisma.Decimal(dto.handlingFee.toFixed(2)),
-          }),
-          ...(dto.isDefault !== undefined && { isDefault: dto.isDefault }),
-          ...(dto.isActive !== undefined && { isActive: dto.isActive }),
-        },
-      });
-    });
-  }
-
-  async deleteShippingProfile(vendorId: number, profileId: number) {
-    const existing = await this.prisma.shippingProfile.findUnique({
-      where: { id: profileId },
-    });
-    if (!existing || existing.vendorId !== vendorId) {
-      throw new NotFoundException(`Shipping profile #${profileId} not found`);
-    }
-    await this.prisma.shippingProfile.delete({ where: { id: profileId } });
-    return { message: `Shipping profile #${profileId} deleted`, id: profileId };
-  }
-
-  async assignShippingProfile(
-    userId: number,
-    productId: number,
-    dto: AssignShippingProfileDto,
-  ) {
-    const { vendor } = await this.vendorService.ensureVendorOwnsProduct(
-      userId,
-      productId,
-    );
-
-    if (dto.shippingProfileId !== undefined && dto.shippingProfileId !== null) {
-      const profile = await this.prisma.shippingProfile.findUnique({
-        where: { id: dto.shippingProfileId },
-      });
-      if (!profile || profile.vendorId !== vendor.id) {
-        throw new ForbiddenException(
-          "Shipping profile does not belong to your vendor account",
-        );
-      }
-    }
-
-    return this.prisma.ecomProduct.update({
-      where: { id: productId },
-      data: { shippingProfileId: dto.shippingProfileId ?? null },
-      include: { shippingProfile: true },
-    });
-  }
-
-  // ─── Product Markets ───────────────────────────────────────────────────────
+  // ─── Product Market Configuration ──────────────────────────────────────────
 
   async listProductMarkets(productId: number) {
     const product = await this.prisma.ecomProduct.findUnique({
@@ -396,178 +229,6 @@ export class ProductMarketService {
     return { message: `Market '${code}' deleted for product #${productId}` };
   }
 
-  // ─── Multi-Warehouse Inventory ─────────────────────────────────────────────
-
-  async getProductInventory(userId: number, productId: number) {
-    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
-    return this.prisma.productInventory.findMany({
-      where: { productId },
-      include: { warehouse: true, variant: true },
-      orderBy: [{ warehouseId: "asc" }, { variantKey: "asc" }],
-    });
-  }
-
-  async upsertProductInventories(
-    userId: number,
-    productId: number,
-    inventories: ProductInventoryItemDto[],
-  ) {
-    const { vendor } = await this.vendorService.ensureVendorOwnsProduct(
-      userId,
-      productId,
-    );
-    return this.prisma.$transaction((tx) =>
-      this.upsertProductInventoriesInternal(
-        productId,
-        vendor.id,
-        inventories,
-        tx,
-      ),
-    );
-  }
-
-  async upsertProductInventoriesInternal(
-    productId: number,
-    vendorId: number,
-    inventories: ProductInventoryItemDto[],
-    tx: Prisma.TransactionClient,
-  ) {
-    const variants = await tx.ecomProductVariant.findMany({
-      where: { productId },
-      select: { id: true, sku: true },
-    });
-    const variantById = new Map(variants.map((v) => [v.id, v]));
-    const variantBySku = new Map(
-      variants.filter((v) => v.sku).map((v) => [v.sku!, v]),
-    );
-
-    const saved = [];
-    for (const item of inventories) {
-      const warehouse = await tx.vendorWarehouse.findUnique({
-        where: { id: item.warehouseId },
-      });
-      if (!warehouse || warehouse.vendorId !== vendorId) {
-        throw new ForbiddenException(
-          `Warehouse #${item.warehouseId} does not belong to vendor`,
-        );
-      }
-
-      let resolvedVariantId: number | null = null;
-      if (item.variantId !== undefined) {
-        if (!variantById.has(item.variantId)) {
-          throw new BadRequestException(
-            `Variant #${item.variantId} does not belong to product #${productId}`,
-          );
-        }
-        resolvedVariantId = item.variantId;
-      } else if (item.variantSku) {
-        const matched = variantBySku.get(item.variantSku);
-        if (!matched) {
-          throw new BadRequestException(
-            `Variant with SKU '${item.variantSku}' not found on product #${productId}`,
-          );
-        }
-        resolvedVariantId = matched.id;
-      }
-
-      const variantKey = resolvedVariantId ?? 0;
-
-      const row = await tx.productInventory.upsert({
-        where: {
-          warehouseId_productId_variantKey: {
-            warehouseId: item.warehouseId,
-            productId,
-            variantKey,
-          },
-        },
-        update: {
-          variantId: resolvedVariantId,
-          ...(item.sku !== undefined && { sku: item.sku }),
-          quantity: item.quantity,
-          ...(item.reservedQuantity !== undefined && {
-            reservedQuantity: item.reservedQuantity,
-          }),
-          ...(item.lowStockThreshold !== undefined && {
-            lowStockThreshold: item.lowStockThreshold,
-          }),
-          ...(item.isActive !== undefined && { isActive: item.isActive }),
-        },
-        create: {
-          warehouseId: item.warehouseId,
-          productId,
-          variantId: resolvedVariantId,
-          variantKey,
-          sku: item.sku,
-          quantity: item.quantity,
-          reservedQuantity: item.reservedQuantity ?? 0,
-          lowStockThreshold: item.lowStockThreshold ?? 5,
-          isActive: item.isActive ?? true,
-        },
-        include: { warehouse: true, variant: true },
-      });
-
-      saved.push(row);
-    }
-
-    await this.syncLegacyStockTotals(tx, productId);
-    return saved;
-  }
-
-  // ─── Product Restrictions ──────────────────────────────────────────────────
-
-  async listProductRestrictions(userId: number, productId: number) {
-    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
-    return this.prisma.productRestriction.findMany({
-      where: { productId },
-      orderBy: [{ countryCode: "asc" }, { id: "asc" }],
-    });
-  }
-
-  async addProductRestriction(
-    userId: number,
-    productId: number,
-    dto: CreateProductRestrictionDto,
-  ) {
-    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
-    const country = await this.ensureCountryActive(dto.countryCode);
-
-    return this.prisma.productRestriction.create({
-      data: {
-        productId,
-        countryCode: country.code,
-        regionCode: dto.regionCode?.trim(),
-        cityName: dto.cityName?.trim(),
-        postalCode: dto.postalCode?.trim(),
-        restrictionType: dto.restrictionType?.trim() || "RESTRICTED",
-        reason: dto.reason?.trim(),
-        isActive: dto.isActive ?? true,
-      },
-    });
-  }
-
-  async deleteProductRestriction(
-    userId: number,
-    productId: number,
-    restrictionId: number,
-  ) {
-    await this.vendorService.ensureVendorOwnsProduct(userId, productId);
-    const existing = await this.prisma.productRestriction.findUnique({
-      where: { id: restrictionId },
-    });
-    if (!existing || existing.productId !== productId) {
-      throw new NotFoundException(
-        `Restriction #${restrictionId} not found on product #${productId}`,
-      );
-    }
-    await this.prisma.productRestriction.delete({
-      where: { id: restrictionId },
-    });
-    return {
-      message: `Restriction #${restrictionId} removed`,
-      id: restrictionId,
-    };
-  }
-
   // ─── Admin Approvals ───────────────────────────────────────────────────────
 
   async adminUpdateProductApproval(
@@ -612,5 +273,331 @@ export class ProductMarketService {
       },
       include: { country: true },
     });
+  }
+
+  // ─── Simplified Country Market Availability & Pricing Checks ───────────────
+
+  private fail(
+    productId: number,
+    reason: MarketAvailabilityReason,
+    message: string,
+    extra: Partial<ProductMarketAvailabilityResult> = {},
+  ): ProductMarketAvailabilityResult {
+    return {
+      available: false,
+      reason,
+      message,
+      productId,
+      ...extra,
+    };
+  }
+
+  async checkProductAvailability(input: {
+    productId: number;
+    countryCode?: string;
+    variantId?: number | null;
+    quantity?: number;
+  }): Promise<ProductMarketAvailabilityResult> {
+    const quantity = input.quantity ?? 1;
+    const code = input.countryCode ? this.normalizeCode(input.countryCode) : "";
+
+    if (!code) {
+      return this.fail(
+        input.productId,
+        "COUNTRY_NOT_SELECTED",
+        "Please select a country to verify product availability and local price",
+        { variantId: input.variantId },
+      );
+    }
+
+    const country = await this.prisma.country.findUnique({
+      where: { code },
+    });
+    if (!country || !country.isActive) {
+      return this.fail(
+        input.productId,
+        "INVALID_COUNTRY",
+        `Country '${code}' is not supported or is inactive`,
+        { variantId: input.variantId, countryCode: code },
+      );
+    }
+
+    const product = await this.prisma.ecomProduct.findUnique({
+      where: { id: input.productId },
+      include: {
+        variants: true,
+        markets: { where: { countryCode: code } },
+        vendor: {
+          include: {
+            markets: { where: { isActive: true } },
+          },
+        },
+      },
+    });
+
+    if (!product) {
+      return this.fail(
+        input.productId,
+        "PRODUCT_NOT_FOUND",
+        `Product #${input.productId} not found`,
+        { variantId: input.variantId, countryCode: code },
+      );
+    }
+
+    return this.evaluateLoadedProduct(product, code, input.variantId, quantity);
+  }
+
+  async checkProductsAvailabilityBatch(
+    productIds: number[],
+    countryCode?: string,
+  ): Promise<Map<number, ProductMarketAvailabilityResult>> {
+    const resultMap = new Map<number, ProductMarketAvailabilityResult>();
+    if (productIds.length === 0) return resultMap;
+
+    const code = countryCode ? this.normalizeCode(countryCode) : "";
+    if (!code) {
+      for (const id of productIds) {
+        resultMap.set(
+          id,
+          this.fail(
+            id,
+            "COUNTRY_NOT_SELECTED",
+            "Please select a country to verify availability and local pricing",
+          ),
+        );
+      }
+      return resultMap;
+    }
+
+    const country = await this.prisma.country.findUnique({ where: { code } });
+    if (!country || !country.isActive) {
+      for (const id of productIds) {
+        resultMap.set(
+          id,
+          this.fail(
+            id,
+            "INVALID_COUNTRY",
+            `Country '${code}' is not supported or is inactive`,
+            { countryCode: code },
+          ),
+        );
+      }
+      return resultMap;
+    }
+
+    const products = await this.prisma.ecomProduct.findMany({
+      where: { id: { in: productIds } },
+      include: {
+        variants: true,
+        markets: { where: { countryCode: code } },
+        vendor: {
+          include: {
+            markets: { where: { isActive: true } },
+          },
+        },
+      },
+    });
+
+    const byId = new Map(products.map((p) => [p.id, p]));
+    for (const id of productIds) {
+      const product = byId.get(id);
+      if (!product) {
+        resultMap.set(
+          id,
+          this.fail(id, "PRODUCT_NOT_FOUND", `Product #${id} not found`, {
+            countryCode: code,
+          }),
+        );
+        continue;
+      }
+      resultMap.set(id, this.evaluateLoadedProduct(product, code, null, 1));
+    }
+
+    return resultMap;
+  }
+
+  evaluateLoadedProduct(
+    product: any,
+    countryCode: string,
+    variantId?: number | null,
+    quantity = 1,
+  ): ProductMarketAvailabilityResult {
+    const code = this.normalizeCode(countryCode);
+
+    if (!product.isActive) {
+      return this.fail(product.id, "PRODUCT_INACTIVE", "Product is inactive", {
+        variantId,
+        vendorId: product.vendorId,
+        countryCode: code,
+      });
+    }
+
+    if (
+      product.approvalStatus &&
+      product.approvalStatus !== ProductApprovalStatus.APPROVED
+    ) {
+      return this.fail(
+        product.id,
+        "PRODUCT_UNAPPROVED",
+        `Product approval status is ${product.approvalStatus}`,
+        { variantId, vendorId: product.vendorId, countryCode: code },
+      );
+    }
+
+    const vendor = product.vendor;
+    if (!vendor || !vendor.isActive) {
+      return this.fail(product.id, "VENDOR_INACTIVE", "Vendor is inactive", {
+        variantId,
+        vendorId: product.vendorId,
+        countryCode: code,
+      });
+    }
+
+    if (
+      vendor.approvalStatus &&
+      vendor.approvalStatus !== VendorApprovalStatus.APPROVED
+    ) {
+      return this.fail(
+        product.id,
+        "VENDOR_UNAPPROVED",
+        `Vendor approval status is ${vendor.approvalStatus}`,
+        { variantId, vendorId: vendor.id, countryCode: code },
+      );
+    }
+
+    if (vendor.markets && vendor.markets.length > 0) {
+      const activeVendorMarket = vendor.markets.find(
+        (m: any) => this.normalizeCode(m.countryCode) === code && m.isActive,
+      );
+      if (!activeVendorMarket) {
+        return this.fail(
+          product.id,
+          "VENDOR_MARKET_INACTIVE",
+          `Vendor does not actively sell in ${code}`,
+          { variantId, vendorId: vendor.id, countryCode: code },
+        );
+      }
+    }
+
+    const market = (product.markets ?? []).find(
+      (m: any) => this.normalizeCode(m.countryCode) === code,
+    );
+    if (!market || !market.isActive || !market.isAvailable) {
+      return this.fail(
+        product.id,
+        "MARKET_NOT_AVAILABLE",
+        `Product is not available in ${code}`,
+        { variantId, vendorId: vendor.id, countryCode: code },
+      );
+    }
+
+    if (
+      market.approvalStatus &&
+      market.approvalStatus !== ProductApprovalStatus.APPROVED
+    ) {
+      return this.fail(
+        product.id,
+        "MARKET_UNAPPROVED",
+        `Product market listing in ${code} is ${market.approvalStatus}`,
+        { variantId, vendorId: vendor.id, countryCode: code },
+      );
+    }
+
+    if (quantity < (market.minOrderQty ?? 1)) {
+      return this.fail(
+        product.id,
+        "MIN_ORDER_QTY_NOT_MET",
+        `Minimum order quantity in ${code} is ${market.minOrderQty ?? 1}`,
+        { variantId, vendorId: vendor.id, countryCode: code },
+      );
+    }
+
+    if (
+      market.maxOrderQty !== null &&
+      market.maxOrderQty !== undefined &&
+      quantity > market.maxOrderQty
+    ) {
+      return this.fail(
+        product.id,
+        "MAX_ORDER_QTY_EXCEEDED",
+        `Maximum order quantity in ${code} is ${market.maxOrderQty}`,
+        { variantId, vendorId: vendor.id, countryCode: code },
+      );
+    }
+
+    const marketPriceDecimal =
+      market.price instanceof Prisma.Decimal
+        ? market.price
+        : new Prisma.Decimal(market.price.toString());
+
+    const priceMeta = {
+      countryCode: code,
+      marketPrice: marketPriceDecimal.toFixed(2),
+      marketPriceNumber: Number(marketPriceDecimal.toFixed(2)),
+      currency: market.currency,
+    };
+
+    // Existing product & variant stock check
+    let availableStock = 0;
+    if (variantId !== undefined && variantId !== null) {
+      const variant = (product.variants ?? []).find(
+        (v: any) => v.id === variantId && v.isActive,
+      );
+      if (!variant) {
+        return this.fail(
+          product.id,
+          "OUT_OF_STOCK",
+          `Variant #${variantId} is unavailable`,
+          { variantId, vendorId: vendor.id, availableStock: 0, ...priceMeta },
+        );
+      }
+      availableStock = product.hasVariants ? variant.stock : product.stock;
+      if (availableStock < quantity) {
+        return this.fail(
+          product.id,
+          "OUT_OF_STOCK",
+          `Only ${availableStock} units available for selected variant`,
+          { variantId, vendorId: vendor.id, availableStock, ...priceMeta },
+        );
+      }
+    } else if (product.hasVariants) {
+      const activeVariants = (product.variants ?? []).filter(
+        (v: any) => v.isActive,
+      );
+      availableStock = activeVariants.reduce(
+        (sum: number, v: any) => sum + (v.stock ?? 0),
+        0,
+      );
+      const hasStock = activeVariants.some((v: any) => v.stock >= quantity);
+      if (!hasStock) {
+        return this.fail(
+          product.id,
+          "OUT_OF_STOCK",
+          "All variants are out of stock",
+          { vendorId: vendor.id, availableStock: 0, ...priceMeta },
+        );
+      }
+    } else {
+      availableStock = product.stock ?? 0;
+      if (availableStock < quantity) {
+        return this.fail(
+          product.id,
+          "OUT_OF_STOCK",
+          `Only ${availableStock} units available in stock`,
+          { vendorId: vendor.id, availableStock, ...priceMeta },
+        );
+      }
+    }
+
+    return {
+      available: true,
+      reason: "AVAILABLE",
+      message: "Product is available in selected country",
+      productId: product.id,
+      variantId,
+      vendorId: product.vendorId,
+      availableStock,
+      ...priceMeta,
+    };
   }
 }

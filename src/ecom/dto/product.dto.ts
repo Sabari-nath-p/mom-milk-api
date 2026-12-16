@@ -15,8 +15,6 @@ import {
 } from "class-validator";
 import { Type, Transform } from "class-transformer";
 import {
-  CreateProductRestrictionDto,
-  ProductInventoryItemDto,
   ProductMarketInputDto,
 } from "./product-market.dto";
 
@@ -134,34 +132,6 @@ export class CreateVariantDto {
   @IsString()
   attributes?: string;
 
-  @ApiPropertyOptional({ example: 0.45 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  weightKg?: number;
-
-  @ApiPropertyOptional({ example: 20 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  lengthCm?: number;
-
-  @ApiPropertyOptional({ example: 15 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  widthCm?: number;
-
-  @ApiPropertyOptional({ example: 8 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  heightCm?: number;
-
   @ApiPropertyOptional({
     type: [ProductImageDto],
     description: "Optional images specific to this variant",
@@ -236,60 +206,11 @@ export class CreateProductDto {
   @MaxLength(100)
   sku?: string;
 
-  @ApiPropertyOptional({ example: "IN", description: "Origin manufacturing/dispatch ISO country code" })
+  @ApiPropertyOptional({ example: "IN", description: "Origin manufacturing ISO country code" })
   @IsOptional()
   @IsString()
   @Length(2, 2)
   originCountryCode?: string;
-
-  @ApiPropertyOptional({ example: 0.5 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  weightKg?: number;
-
-  @ApiPropertyOptional({ example: 25 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  lengthCm?: number;
-
-  @ApiPropertyOptional({ example: 18 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  widthCm?: number;
-
-  @ApiPropertyOptional({ example: 6 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  heightCm?: number;
-
-  @ApiPropertyOptional({ default: false })
-  @IsOptional()
-  @IsBoolean()
-  isFragile?: boolean;
-
-  @ApiPropertyOptional({ default: false })
-  @IsOptional()
-  @IsBoolean()
-  isOversized?: boolean;
-
-  @ApiPropertyOptional({ default: false })
-  @IsOptional()
-  @IsBoolean()
-  isRestricted?: boolean;
-
-  @ApiPropertyOptional({ description: "Reusable vendor shipping profile ID" })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  shippingProfileId?: number;
 
   @ApiPropertyOptional({ type: [ProductImageDto] })
   @IsOptional()
@@ -317,26 +238,6 @@ export class CreateProductDto {
   @ValidateNested({ each: true })
   @Type(() => ProductMarketInputDto)
   markets?: ProductMarketInputDto[];
-
-  @ApiPropertyOptional({
-    type: [ProductInventoryItemDto],
-    description: "Warehouse inventory entries for product/variants",
-  })
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => ProductInventoryItemDto)
-  inventories?: ProductInventoryItemDto[];
-
-  @ApiPropertyOptional({
-    type: [CreateProductRestrictionDto],
-    description: "Geographic or hazmat shipping restrictions",
-  })
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => CreateProductRestrictionDto)
-  restrictions?: CreateProductRestrictionDto[];
 }
 
 export class UpdateProductDto extends PartialType(CreateProductDto) {
@@ -371,32 +272,22 @@ export class ProductQueryDto {
   @IsString()
   zipcode?: string;
 
-  @ApiPropertyOptional({ example: "US", description: "Destination ISO 3166-1 alpha-2 country code" })
+  @ApiPropertyOptional({ example: "US", description: "Selected ISO 3166-1 alpha-2 country code" })
   @IsOptional()
   @IsString()
   @Length(2, 2)
   country?: string;
 
-  @ApiPropertyOptional({ example: "CA", description: "Destination state / region / emirate code" })
-  @IsOptional()
-  @IsString()
-  region?: string;
-
-  @ApiPropertyOptional({ example: "Los Angeles", description: "Destination city or locality" })
-  @IsOptional()
-  @IsString()
-  city?: string;
-
   @ApiPropertyOptional({
     default: false,
-    description: "Include undeliverable products with availability reason indicators",
+    description: "Include products unavailable in the selected country with availability indicators",
   })
   @IsOptional()
   @IsBoolean()
   @Transform(({ value }) =>
     value === "true" ? true : value === "false" ? false : value,
   )
-  includeUndeliverable?: boolean;
+  includeUnavailable?: boolean;
 
   @ApiPropertyOptional({ description: "Filter by brand" })
   @IsOptional()

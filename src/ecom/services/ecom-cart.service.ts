@@ -6,26 +6,23 @@ import {
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { AddToCartDto, UpdateCartItemDto } from "../dto/cart.dto";
-import { CalculateShippingQuoteDto, SetCartDestinationDto } from "../dto/shipping.dto";
+import {
+  AddToCartDto,
+  SetCartCountryDto,
+  UpdateCartItemDto,
+} from "../dto/cart.dto";
 import { EcomAnalyticsTrackerService } from "./ecom-analytics-tracker.service";
 import {
-  DeliveryEligibilityResult,
-  DeliveryEligibilityService,
-  DestinationAddress,
-} from "./delivery-eligibility.service";
-import {
-  ShippingCalcItemInput,
-  ShippingCalculationService,
-} from "./shipping-calculation.service";
+  ProductMarketAvailabilityResult,
+  ProductMarketService,
+} from "./product-market.service";
 
 @Injectable()
 export class EcomCartService {
   constructor(
     private prisma: PrismaService,
     @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
-    @Optional() private deliveryEligibilityService?: DeliveryEligibilityService,
-    @Optional() private shippingCalculationService?: ShippingCalculationService,
+    @Optional() private productMarketService?: ProductMarketService,
   ) {}
 
   private async getOrCreateCart(userId: number) {
@@ -48,6 +45,7 @@ export class EcomCartService {
               include: {
                 images: { where: { isPrimary: true }, take: 1 },
                 vendor: { select: { id: true, storeName: true } },
+                markets: { where: { isActive: true } },
               },
             },
             variant: {
@@ -61,14 +59,52 @@ export class EcomCartService {
       },
     });
 
-    if (!cart) return { items: [], total: 0 };
+    if (!cart) return { items: [], total: 0, countrySelected: false };
 
-    const total = cart.items.reduce((sum, item) => {
-      const price = item.variant ? item.variant.price : item.product.basePrice;
-      return sum + price * item.quantity;
-    }, 0);
+    const selectedCountry = cart.countryCode?.trim().toUpperCase() || null;
 
-    return { ...cart, total };
+    let currency: string | null = null;
+    const enrichedItems = cart.items.map((item) => {
+      const market = selectedCountry
+        ? (item.product.markets ?? []).find(
+            (m: any) =>
+              m.countryCode?.toUpperCase() === selectedCountry &&
+              m.isActive &&
+              m.isAvailable,
+          )
+        : undefined;
+
+      const unitPrice = market
+        ? Number(
+            (market.price instanceof Prisma.Decimal
+              ? market.price
+              : new Prisma.Decimal(String(market.price))
+            ).toFixed(2),
+          )
+        : item.variant
+          ? item.variant.price
+          : item.product.basePrice;
+
+      if (market?.currency && !currency) currency = market.currency;
+
+      return {
+        ...item,
+        unitPrice,
+        currency: market?.currency ?? null,
+      };
+    });
+
+    const total = +enrichedItems
+      .reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+      .toFixed(2);
+
+    return {
+      ...cart,
+      items: enrichedItems,
+      total,
+      currency,
+      countrySelected: Boolean(selectedCountry),
+    };
   }
 
   async addItem(userId: number, dto: AddToCartDto) {
@@ -87,28 +123,17 @@ export class EcomCartService {
       );
     }
 
+    let availableStock = product.stock;
     if (dto.variantId) {
       const variant = await this.prisma.ecomProductVariant.findFirst({
         where: { id: dto.variantId, productId: dto.productId, isActive: true },
       });
-      if (!variant)
+      if (!variant) {
         throw new NotFoundException("Variant not found or inactive");
-
-      const available = product.hasVariants ? variant.stock : product.stock;
-      if (available < dto.quantity) {
-        throw new BadRequestException(
-          `Only ${available} units available in stock`,
-        );
       }
-    } else {
-      if (product.stock < dto.quantity) {
-        throw new BadRequestException(
-          `Only ${product.stock} units available in stock`,
-        );
-      }
+      availableStock = product.hasVariants ? variant.stock : product.stock;
     }
 
-    // Upsert cart item
     const existingItem = await this.prisma.ecomCartItem.findFirst({
       where: {
         cartId: cart.id,
@@ -117,10 +142,33 @@ export class EcomCartService {
       },
     });
 
+    const targetQty = (existingItem?.quantity ?? 0) + dto.quantity;
+    if (availableStock < targetQty) {
+      throw new BadRequestException(
+        `Only ${availableStock} units available in stock`,
+      );
+    }
+
+    if (cart.countryCode && this.productMarketService) {
+      const avail = await this.productMarketService.checkProductAvailability({
+        productId: dto.productId,
+        variantId: dto.variantId ?? null,
+        quantity: targetQty,
+        countryCode: cart.countryCode,
+      });
+      if (!avail.available) {
+        throw new BadRequestException({
+          message: avail.message,
+          reason: avail.reason,
+          productId: dto.productId,
+        });
+      }
+    }
+
     if (existingItem) {
       const updated = await this.prisma.ecomCartItem.update({
         where: { id: existingItem.id },
-        data: { quantity: existingItem.quantity + dto.quantity },
+        data: { quantity: targetQty },
       });
       this.analyticsTracker
         ?.recordAddToCart(product.id, product.vendorId)
@@ -148,11 +196,42 @@ export class EcomCartService {
 
     const item = await this.prisma.ecomCartItem.findFirst({
       where: { id: itemId, cartId: cart.id },
+      include: { product: true, variant: true },
     });
     if (!item) throw new NotFoundException("Cart item not found");
 
     if (dto.quantity === 0) {
       return this.prisma.ecomCartItem.delete({ where: { id: itemId } });
+    }
+
+    if (!item.product?.isActive) {
+      throw new BadRequestException("Product is no longer active");
+    }
+
+    const availableStock = item.product.hasVariants
+      ? (item.variant?.stock ?? 0)
+      : item.product.stock;
+
+    if (availableStock < dto.quantity) {
+      throw new BadRequestException(
+        `Only ${availableStock} units available in stock`,
+      );
+    }
+
+    if (cart.countryCode && this.productMarketService) {
+      const avail = await this.productMarketService.checkProductAvailability({
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: dto.quantity,
+        countryCode: cart.countryCode,
+      });
+      if (!avail.available) {
+        throw new BadRequestException({
+          message: avail.message,
+          reason: avail.reason,
+          productId: item.productId,
+        });
+      }
     }
 
     return this.prisma.ecomCartItem.update({
@@ -198,7 +277,21 @@ export class EcomCartService {
     return cart?.items ?? [];
   }
 
-  async setDestination(userId: number, dto: SetCartDestinationDto) {
+  async getCartWithDestination(userId: number) {
+    return this.prisma.ecomCart.findUnique({
+      where: { userId },
+      include: {
+        items: {
+          include: {
+            product: true,
+            variant: true,
+          },
+        },
+      },
+    });
+  }
+
+  async setCountryDestination(userId: number, dto: SetCartCountryDto) {
     const countryCode = dto.countryCode.trim().toUpperCase();
     const country = await this.prisma.country.findUnique({
       where: { code: countryCode },
@@ -235,29 +328,19 @@ export class EcomCartService {
       },
     });
 
-    const validation = await this.validateCart(userId, {
-      countryCode: updated.countryCode ?? undefined,
-      regionCode: updated.regionCode ?? undefined,
-      cityName: updated.cityName ?? undefined,
-      postalCode: updated.postalCode ?? undefined,
-    });
+    const validation = await this.validateCart(userId, updated.countryCode ?? undefined);
 
     return {
       cartId: updated.id,
-      destination: {
-        countryCode: updated.countryCode,
-        regionCode: updated.regionCode,
-        cityName: updated.cityName,
-        postalCode: updated.postalCode,
-      },
+      countryCode: updated.countryCode,
+      regionCode: updated.regionCode,
+      cityName: updated.cityName,
+      postalCode: updated.postalCode,
       ...validation,
     };
   }
 
-  async validateCart(
-    userId: number,
-    overrideDestination?: DestinationAddress,
-  ) {
+  async validateCart(userId: number, overrideCountryCode?: string) {
     const cart = await this.prisma.ecomCart.findUnique({
       where: { userId },
       include: {
@@ -266,7 +349,6 @@ export class EcomCartService {
             product: {
               include: {
                 vendor: { select: { id: true, storeName: true } },
-                shippingProfile: true,
               },
             },
             variant: true,
@@ -276,84 +358,98 @@ export class EcomCartService {
       },
     });
 
-    const destination: DestinationAddress = {
-      countryCode:
-        overrideDestination?.countryCode ?? cart?.countryCode ?? undefined,
-      regionCode: overrideDestination?.regionCode ?? cart?.regionCode ?? undefined,
-      cityName: overrideDestination?.cityName ?? cart?.cityName ?? undefined,
-      postalCode: overrideDestination?.postalCode ?? cart?.postalCode ?? undefined,
-    };
+    const countryCode = (
+      overrideCountryCode ??
+      cart?.countryCode ??
+      ""
+    )
+      .trim()
+      .toUpperCase();
 
     if (!cart || cart.items.length === 0) {
       return {
         valid: false,
         reason: "EMPTY_CART",
-        destinationSelected: Boolean(destination.countryCode),
-        destination,
+        countrySelected: Boolean(countryCode),
+        countryCode: countryCode || null,
         items: [],
         invalidItems: [],
       };
     }
 
-    if (!destination.countryCode) {
+    if (!countryCode) {
       return {
         valid: false,
-        reason: "DESTINATION_NOT_SELECTED",
-        destinationSelected: false,
-        destination,
+        reason: "COUNTRY_NOT_SELECTED",
+        countrySelected: false,
+        countryCode: null,
         items: cart.items.map((item) => ({
           cartItemId: item.id,
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
-          deliverable: false,
-          reason: "DESTINATION_NOT_SELECTED",
+          available: false,
+          reason: "COUNTRY_NOT_SELECTED",
         })),
         invalidItems: cart.items.map((item) => ({
           cartItemId: item.id,
           productId: item.productId,
-          reason: "DESTINATION_NOT_SELECTED",
+          reason: "COUNTRY_NOT_SELECTED",
         })),
       };
     }
 
-    if (!this.deliveryEligibilityService) {
-      throw new BadRequestException("Delivery eligibility service is unavailable");
+    if (!this.productMarketService) {
+      throw new BadRequestException(
+        "Product market availability service is unavailable",
+      );
     }
 
     const itemResults: Array<{
       cartItem: any;
-      eligibility: DeliveryEligibilityResult;
+      availability: ProductMarketAvailabilityResult;
     }> = [];
 
     for (const item of cart.items) {
-      const eligibility =
-        await this.deliveryEligibilityService.checkProductEligibility({
+      const availability =
+        await this.productMarketService.checkProductAvailability({
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
-          destination,
-          requireFullAddress: true,
+          countryCode,
         });
-      itemResults.push({ cartItem: item, eligibility });
+      itemResults.push({ cartItem: item, availability });
     }
 
     const invalidItems = itemResults
-      .filter((r) => !r.eligibility.deliverable)
+      .filter((r) => !r.availability.available)
       .map((r) => ({
         cartItemId: r.cartItem.id,
         productId: r.cartItem.productId,
         productName: r.cartItem.product.name,
         variantId: r.cartItem.variantId,
         quantity: r.cartItem.quantity,
-        reason: r.eligibility.reason,
-        message: r.eligibility.message,
+        reason: r.availability.reason,
+        message: r.availability.message,
       }));
+
+    let subtotal = new Prisma.Decimal(0);
+    for (const r of itemResults) {
+      if (r.availability.marketPrice) {
+        subtotal = subtotal.plus(
+          new Prisma.Decimal(r.availability.marketPrice).mul(r.cartItem.quantity),
+        );
+      }
+    }
 
     return {
       valid: invalidItems.length === 0,
-      destinationSelected: true,
-      destination,
+      countrySelected: true,
+      countryCode,
+      currency:
+        itemResults.find((r) => r.availability.currency)?.availability.currency ??
+        null,
+      subtotal: subtotal.toDecimalPlaces(2).toFixed(2),
       items: itemResults.map((r) => ({
         cartItemId: r.cartItem.id,
         productId: r.cartItem.productId,
@@ -362,233 +458,9 @@ export class EcomCartService {
         vendorName: r.cartItem.product.vendor?.storeName,
         variantId: r.cartItem.variantId,
         quantity: r.cartItem.quantity,
-        ...r.eligibility,
+        ...r.availability,
       })),
       invalidItems,
-    };
-  }
-
-  async calculateShippingOptions(
-    userId: number,
-    dto?: CalculateShippingQuoteDto,
-  ) {
-    if (!this.deliveryEligibilityService || !this.shippingCalculationService) {
-      throw new BadRequestException(
-        "Shipping calculation service is unavailable",
-      );
-    }
-
-    const cart = await this.prisma.ecomCart.findUnique({
-      where: { userId },
-      include: {
-        items: {
-          include: {
-            product: {
-              include: {
-                shippingProfile: true,
-                vendor: { select: { id: true, storeName: true } },
-              },
-            },
-            variant: true,
-          },
-          orderBy: { createdAt: "asc" },
-        },
-      },
-    });
-
-    const destination: DestinationAddress = {
-      countryCode: dto?.countryCode ?? cart?.countryCode ?? undefined,
-      regionCode: dto?.regionCode ?? cart?.regionCode ?? undefined,
-      cityName: dto?.cityName ?? cart?.cityName ?? undefined,
-      postalCode: dto?.postalCode ?? cart?.postalCode ?? undefined,
-    };
-
-    if (!destination.countryCode) {
-      throw new BadRequestException(
-        "Destination countryCode is required to calculate shipping",
-      );
-    }
-
-    // Use explicit preview items or persisted cart items
-    let lineEntries: Array<{
-      productId: number;
-      variantId: number | null;
-      quantity: number;
-      product: any;
-      variant: any;
-    }> = [];
-
-    if (dto?.items && dto.items.length > 0) {
-      const productIds = [...new Set(dto.items.map((i) => i.productId))];
-      const products = await this.prisma.ecomProduct.findMany({
-        where: { id: { in: productIds } },
-        include: {
-          shippingProfile: true,
-          vendor: { select: { id: true, storeName: true } },
-          variants: true,
-        },
-      });
-      const productMap = new Map(products.map((p) => [p.id, p]));
-      for (const reqItem of dto.items) {
-        const product = productMap.get(reqItem.productId);
-        if (!product) {
-          throw new NotFoundException(`Product #${reqItem.productId} not found`);
-        }
-        const variant = reqItem.variantId
-          ? (product.variants ?? []).find((v) => v.id === reqItem.variantId) ??
-            null
-          : null;
-        lineEntries.push({
-          productId: product.id,
-          variantId: variant?.id ?? null,
-          quantity: reqItem.quantity,
-          product,
-          variant,
-        });
-      }
-    } else if (cart && cart.items.length > 0) {
-      lineEntries = cart.items.map((item) => ({
-        productId: item.productId,
-        variantId: item.variantId,
-        quantity: item.quantity,
-        product: item.product,
-        variant: item.variant,
-      }));
-    } else {
-      throw new BadRequestException("No items provided and cart is empty");
-    }
-
-    const groups = new Map<
-      string,
-      {
-        vendorId: number;
-        vendorName: string;
-        warehouseId: number | null;
-        isRemoteArea: boolean;
-        currency: string;
-        itemsSubtotal: Prisma.Decimal;
-        calcItems: ShippingCalcItemInput[];
-        lineDetails: any[];
-      }
-    >();
-    const invalidItems: any[] = [];
-
-    for (const entry of lineEntries) {
-      const elig = await this.deliveryEligibilityService.checkProductEligibility({
-        productId: entry.productId,
-        variantId: entry.variantId,
-        quantity: entry.quantity,
-        destination,
-        requireFullAddress: true,
-      });
-
-      if (!elig.deliverable) {
-        invalidItems.push({
-          productId: entry.productId,
-          productName: entry.product.name,
-          variantId: entry.variantId,
-          quantity: entry.quantity,
-          reason: elig.reason,
-          message: elig.message,
-        });
-        continue;
-      }
-
-      const unitPriceDecimal = new Prisma.Decimal(
-        elig.marketPrice ??
-          (entry.variant ? entry.variant.price : entry.product.basePrice),
-      );
-      const currency = elig.currency || "USD";
-      const key = `${elig.vendorId}:${elig.warehouseId ?? 0}`;
-
-      if (!groups.has(key)) {
-        groups.set(key, {
-          vendorId: elig.vendorId!,
-          vendorName: entry.product.vendor?.storeName ?? `Vendor #${elig.vendorId}`,
-          warehouseId: elig.warehouseId ?? null,
-          isRemoteArea: Boolean(elig.isRemoteArea),
-          currency,
-          itemsSubtotal: new Prisma.Decimal(0),
-          calcItems: [],
-          lineDetails: [],
-        });
-      }
-
-      const grp = groups.get(key)!;
-      grp.itemsSubtotal = grp.itemsSubtotal.plus(
-        unitPriceDecimal.mul(entry.quantity),
-      );
-      grp.calcItems.push({
-        product: entry.product,
-        variant: entry.variant,
-        quantity: entry.quantity,
-        unitPriceDecimal,
-        currency,
-      });
-      grp.lineDetails.push({
-        productId: entry.productId,
-        productName: entry.product.name,
-        variantId: entry.variantId,
-        quantity: entry.quantity,
-        unitPrice: unitPriceDecimal.toFixed(2),
-        lineTotal: unitPriceDecimal.mul(entry.quantity).toFixed(2),
-        currency,
-        warehouseId: elig.warehouseId,
-      });
-    }
-
-    const vendorGroups = [];
-    let totalItemsSubtotal = new Prisma.Decimal(0);
-    let totalShipping = new Prisma.Decimal(0);
-    let totalCustomsDuty = new Prisma.Decimal(0);
-
-    for (const grp of groups.values()) {
-      const options = await this.shippingCalculationService.calculateShippingOptions(
-        {
-          vendorId: grp.vendorId,
-          warehouseId: grp.warehouseId,
-          destination,
-          items: grp.calcItems,
-          isRemoteArea: grp.isRemoteArea,
-        },
-      );
-
-      const recommended = options[0] ?? null;
-      totalItemsSubtotal = totalItemsSubtotal.plus(grp.itemsSubtotal);
-      if (recommended) {
-        totalShipping = totalShipping.plus(recommended.shippingAmount);
-        totalCustomsDuty = totalCustomsDuty.plus(recommended.customsDutyAmount);
-      }
-
-      vendorGroups.push({
-        vendorId: grp.vendorId,
-        vendorName: grp.vendorName,
-        warehouseId: grp.warehouseId,
-        currency: grp.currency,
-        itemsSubtotal: grp.itemsSubtotal.toFixed(2),
-        items: grp.lineDetails,
-        shippingOptions: options,
-        recommendedShippingOption: recommended,
-      });
-    }
-
-    const grandTotal = totalItemsSubtotal
-      .plus(totalShipping)
-      .plus(totalCustomsDuty)
-      .toDecimalPlaces(2);
-
-    return {
-      valid: invalidItems.length === 0 && vendorGroups.length > 0,
-      destination,
-      invalidItems,
-      vendorGroups,
-      summary: {
-        itemsSubtotal: totalItemsSubtotal.toDecimalPlaces(2).toFixed(2),
-        shippingTotal: totalShipping.toDecimalPlaces(2).toFixed(2),
-        customsDutyTotal: totalCustomsDuty.toDecimalPlaces(2).toFixed(2),
-        grandTotal: grandTotal.toFixed(2),
-        currency: vendorGroups[0]?.currency ?? null,
-      },
     };
   }
 }

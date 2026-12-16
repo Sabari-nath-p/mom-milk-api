@@ -67,15 +67,20 @@ export class VendorService {
 
   private async syncInitialMarkets(
     vendorId: number,
-    primaryCountryCode: string | null,
+    _primaryCountryCode: string | null,
     operatingCountries?: string[],
   ) {
+    // Keep vendor's registered business country strictly separate from operating selling markets.
+    if (!operatingCountries || operatingCountries.length === 0) {
+      return;
+    }
+
     const codes = new Set<string>();
-    if (primaryCountryCode) codes.add(primaryCountryCode);
-    for (const c of operatingCountries ?? []) {
+    for (const c of operatingCountries) {
       if (c?.trim()) codes.add(c.trim().toUpperCase());
     }
 
+    let isFirst = true;
     for (const code of codes) {
       const country = await this.prisma.country.findUnique({ where: { code } });
       if (!country || !country.isActive) continue;
@@ -83,16 +88,16 @@ export class VendorService {
         where: { vendorId_countryCode: { vendorId, countryCode: code } },
         update: {
           isActive: true,
-          isPrimary: primaryCountryCode ? code === primaryCountryCode : false,
         },
         create: {
           vendorId,
           countryCode: code,
           isActive: true,
-          isPrimary: primaryCountryCode ? code === primaryCountryCode : false,
+          isPrimary: isFirst,
           defaultCurrency: country.currencyCode,
         },
       });
+      isFirst = false;
     }
   }
 
@@ -285,7 +290,6 @@ export class VendorService {
       include: {
         user: { select: { id: true, name: true, email: true, phone: true } },
         markets: { where: { isActive: true }, include: { country: true } },
-        warehouses: { where: { isActive: true } },
         _count: { select: { products: true } },
       },
     });

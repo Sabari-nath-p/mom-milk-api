@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsInt, IsOptional, IsPositive, Min } from "class-validator";
+import { IsInt, IsOptional, IsPositive, IsString, Length, MaxLength, Min } from "class-validator";
 import { Type } from "class-transformer";
 
 export class AddToCartDto {
@@ -29,4 +29,29 @@ export class UpdateCartItemDto {
   @Min(0)
   @Type(() => Number)
   quantity: number;
+}
+
+export class SetCartCountryDto {
+  @ApiProperty({ example: "US", description: "Selected ISO 3166-1 alpha-2 country code" })
+  @IsString()
+  @Length(2, 2)
+  countryCode: string;
+
+  @ApiPropertyOptional({ example: "CA" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  regionCode?: string;
+
+  @ApiPropertyOptional({ example: "Los Angeles" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  cityName?: string;
+
+  @ApiPropertyOptional({ example: "90001" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  postalCode?: string;
 }

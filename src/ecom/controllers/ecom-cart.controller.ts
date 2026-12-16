@@ -9,7 +9,6 @@ import {
   UseGuards,
   Param,
   ParseIntPipe,
-  Query,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -19,11 +18,11 @@ import {
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { EcomCartService } from "../services/ecom-cart.service";
-import { AddToCartDto, UpdateCartItemDto } from "../dto/cart.dto";
 import {
-  CalculateShippingQuoteDto,
-  SetCartDestinationDto,
-} from "../dto/shipping.dto";
+  AddToCartDto,
+  SetCartCountryDto,
+  UpdateCartItemDto,
+} from "../dto/cart.dto";
 
 @ApiTags("E-Commerce / Cart")
 @Controller("ecom/cart")
@@ -38,28 +37,25 @@ export class EcomCartController {
     return this.cartService.getCart(req.user.id);
   }
 
+  @Patch("country")
+  @ApiOperation({ summary: "Select delivery country/address on cart and validate availability" })
+  setCountry(@Request() req, @Body() dto: SetCartCountryDto) {
+    return this.cartService.setCountryDestination(req.user.id, dto);
+  }
+
   @Patch("destination")
-  @ApiOperation({ summary: "Save delivery destination country/region/city/postal on cart and validate" })
-  setDestination(@Request() req, @Body() dto: SetCartDestinationDto) {
-    return this.cartService.setDestination(req.user.id, dto);
+  @ApiOperation({ summary: "Save delivery country/address on cart and validate availability" })
+  setDestination(@Request() req, @Body() dto: SetCartCountryDto) {
+    return this.cartService.setCountryDestination(req.user.id, dto);
   }
 
   @Post("validate")
-  @ApiOperation({ summary: "Validate cart items delivery eligibility against destination" })
-  validateCart(@Request() req, @Body() dto?: SetCartDestinationDto) {
+  @ApiOperation({ summary: "Validate cart items against country availability, price, and inventory" })
+  validateCart(@Request() req, @Body() dto?: SetCartCountryDto) {
     return this.cartService.validateCart(
       req.user.id,
-      dto?.countryCode ? dto : undefined,
+      dto?.countryCode ? dto.countryCode : undefined,
     );
-  }
-
-  @Post("shipping-options")
-  @ApiOperation({ summary: "Calculate multi-vendor shipping options and separate customs/duties" })
-  calculateShippingOptions(
-    @Request() req,
-    @Body() dto?: CalculateShippingQuoteDto,
-  ) {
-    return this.cartService.calculateShippingOptions(req.user.id, dto);
   }
 
   @Post("items")
