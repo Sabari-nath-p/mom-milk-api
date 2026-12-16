@@ -10,8 +10,17 @@ import {
   Max,
   IsPositive,
   ValidateNested,
+  Length,
+  MaxLength,
 } from "class-validator";
 import { Type, Transform } from "class-transformer";
+import {
+  CreateProductRestrictionDto,
+  ProductInventoryItemDto,
+  ProductMarketInputDto,
+} from "./product-market.dto";
+
+export * from "./product-market.dto";
 
 // ─── Category ────────────────────────────────────────────────────────────────
 
@@ -125,6 +134,34 @@ export class CreateVariantDto {
   @IsString()
   attributes?: string;
 
+  @ApiPropertyOptional({ example: 0.45 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  weightKg?: number;
+
+  @ApiPropertyOptional({ example: 20 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  lengthCm?: number;
+
+  @ApiPropertyOptional({ example: 15 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  widthCm?: number;
+
+  @ApiPropertyOptional({ example: 8 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  heightCm?: number;
+
   @ApiPropertyOptional({
     type: [ProductImageDto],
     description: "Optional images specific to this variant",
@@ -161,10 +198,12 @@ export class CreateProductDto {
   @IsString()
   description?: string;
 
-  @ApiProperty({ example: 199.99 })
+  @ApiPropertyOptional({ example: 199.99, description: "Default fallback base price (optional if markets are provided)" })
+  @IsOptional()
+  @Type(() => Number)
   @IsNumber()
   @IsPositive()
-  basePrice: number;
+  basePrice?: number;
 
   @ApiPropertyOptional({
     default: 0,
@@ -185,6 +224,73 @@ export class CreateProductDto {
   @IsString()
   tags?: string;
 
+  @ApiPropertyOptional({ example: "CuddleCare" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  brand?: string;
+
+  @ApiPropertyOptional({ example: "CC-ONESIE-001" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  sku?: string;
+
+  @ApiPropertyOptional({ example: "IN", description: "Origin manufacturing/dispatch ISO country code" })
+  @IsOptional()
+  @IsString()
+  @Length(2, 2)
+  originCountryCode?: string;
+
+  @ApiPropertyOptional({ example: 0.5 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  weightKg?: number;
+
+  @ApiPropertyOptional({ example: 25 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  lengthCm?: number;
+
+  @ApiPropertyOptional({ example: 18 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  widthCm?: number;
+
+  @ApiPropertyOptional({ example: 6 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  heightCm?: number;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  isFragile?: boolean;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  isOversized?: boolean;
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  isRestricted?: boolean;
+
+  @ApiPropertyOptional({ description: "Reusable vendor shipping profile ID" })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  shippingProfileId?: number;
+
   @ApiPropertyOptional({ type: [ProductImageDto] })
   @IsOptional()
   @IsArray()
@@ -201,6 +307,36 @@ export class CreateProductDto {
   @ValidateNested({ each: true })
   @Type(() => CreateVariantDto)
   variants?: CreateVariantDto[];
+
+  @ApiPropertyOptional({
+    type: [ProductMarketInputDto],
+    description: "Country-specific prices and availability markets for this master product",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductMarketInputDto)
+  markets?: ProductMarketInputDto[];
+
+  @ApiPropertyOptional({
+    type: [ProductInventoryItemDto],
+    description: "Warehouse inventory entries for product/variants",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductInventoryItemDto)
+  inventories?: ProductInventoryItemDto[];
+
+  @ApiPropertyOptional({
+    type: [CreateProductRestrictionDto],
+    description: "Geographic or hazmat shipping restrictions",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateProductRestrictionDto)
+  restrictions?: CreateProductRestrictionDto[];
 }
 
 export class UpdateProductDto extends PartialType(CreateProductDto) {
@@ -234,6 +370,45 @@ export class ProductQueryDto {
   @IsOptional()
   @IsString()
   zipcode?: string;
+
+  @ApiPropertyOptional({ example: "US", description: "Destination ISO 3166-1 alpha-2 country code" })
+  @IsOptional()
+  @IsString()
+  @Length(2, 2)
+  country?: string;
+
+  @ApiPropertyOptional({ example: "CA", description: "Destination state / region / emirate code" })
+  @IsOptional()
+  @IsString()
+  region?: string;
+
+  @ApiPropertyOptional({ example: "Los Angeles", description: "Destination city or locality" })
+  @IsOptional()
+  @IsString()
+  city?: string;
+
+  @ApiPropertyOptional({
+    default: false,
+    description: "Include undeliverable products with availability reason indicators",
+  })
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) =>
+    value === "true" ? true : value === "false" ? false : value,
+  )
+  includeUndeliverable?: boolean;
+
+  @ApiPropertyOptional({ description: "Filter by brand" })
+  @IsOptional()
+  @IsString()
+  brand?: string;
+
+  @ApiPropertyOptional({
+    description: "Sort field: newest | price_asc | price_desc | rating",
+  })
+  @IsOptional()
+  @IsString()
+  sortBy?: string;
 
   @ApiPropertyOptional({
     description: "Radius in km (used with zipcode)",

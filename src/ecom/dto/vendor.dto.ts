@@ -1,5 +1,15 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from "@nestjs/swagger";
-import { IsString, IsOptional, IsBoolean, MaxLength, MinLength } from "class-validator";
+import { VendorApprovalStatus } from "@prisma/client";
+import {
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsOptional,
+  IsString,
+  Length,
+  MaxLength,
+  MinLength,
+} from "class-validator";
 
 export class CreateVendorDto {
   @ApiProperty({ example: "Baby World Store" })
@@ -17,14 +27,42 @@ export class CreateVendorDto {
   @IsString()
   logoUrl?: string;
 
-  @ApiProperty({ example: "600001" })
+  @ApiPropertyOptional({ example: "600001" })
+  @IsOptional()
   @IsString()
-  zipcode: string;
+  zipcode?: string;
 
   @ApiPropertyOptional({ example: "123 Main St, Chennai" })
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({ example: "Suite 12" })
+  @IsOptional()
+  @IsString()
+  addressLine2?: string;
+
+  @ApiPropertyOptional({ example: "Chennai" })
+  @IsOptional()
+  @IsString()
+  cityName?: string;
+
+  @ApiPropertyOptional({ example: "TN" })
+  @IsOptional()
+  @IsString()
+  regionCode?: string;
+
+  @ApiPropertyOptional({ example: "IN", description: "Primary business country (ISO 3166-1 alpha-2)" })
+  @IsOptional()
+  @IsString()
+  @Length(2, 2)
+  primaryCountryCode?: string;
+
+  @ApiPropertyOptional({ example: ["IN", "AE"], description: "Initial operating markets" })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  operatingCountries?: string[];
 
   @ApiPropertyOptional({
     example: "SecurePass123!",
@@ -48,7 +86,14 @@ export class AdminUpdateVendorDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({ enum: VendorApprovalStatus })
+  @IsOptional()
+  @IsEnum(VendorApprovalStatus)
+  approvalStatus?: VendorApprovalStatus;
 }
+
+export * from "./vendor-market.dto";
 
 export {
   VendorSendOtpDto,

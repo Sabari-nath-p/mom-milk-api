@@ -521,7 +521,7 @@ export class AuthService {
   ): Promise<void> {
     try {
       // Get donor's location coordinates
-      const donorLocation = await this.prisma.zipCode.findUnique({
+      const donorLocation = await this.prisma.zipCode.findFirst({
         where: { zipcode: donorZipcode },
         select: { latitude: true, longitude: true, country: true },
       });
@@ -550,7 +550,7 @@ export class AuthService {
 
       // Check distance for each buyer and notify if within 50km
       for (const buyer of buyers) {
-        const buyerLocation = await this.prisma.zipCode.findUnique({
+        const buyerLocation = await this.prisma.zipCode.findFirst({
           where: { zipcode: buyer.zipcode },
           select: { latitude: true, longitude: true },
         });

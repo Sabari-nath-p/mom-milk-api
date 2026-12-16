@@ -1,8 +1,10 @@
 import {
   Controller,
   Post,
+  Put,
   Get,
   Patch,
+  Delete,
   Body,
   Request,
   UseGuards,
@@ -21,6 +23,10 @@ import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { VendorGuard } from "../../auth/guards/vendor.guard";
 import { VendorService } from "../services/vendor.service";
+import { VendorMarketService } from "../services/vendor-market.service";
+import { ProductMarketService } from "../services/product-market.service";
+import { ShippingCalculationService } from "../services/shipping-calculation.service";
+import { CarrierRegistryService } from "../carriers/carrier-registry.service";
 import { AuthService } from "../../auth/auth.service";
 import { EcomOrdersService } from "../services/ecom-orders.service";
 import { EcomProductsService } from "../services/ecom-products.service";
@@ -28,6 +34,16 @@ import {
   CreateVendorDto,
   UpdateVendorDto,
   AdminUpdateVendorDto,
+  AdminUpdateVendorApprovalDto,
+  ConfigureVendorMarketsDto,
+  UpsertVendorMarketDto,
+  UpdateVendorMarketDto,
+  CreateVendorWarehouseDto,
+  UpdateVendorWarehouseDto,
+  CreateDeliveryZoneDto,
+  UpdateDeliveryZoneDto,
+  CreateDeliveryExclusionDto,
+  UpdateDeliveryExclusionDto,
   RegisterVendorDto,
   VendorSendOtpDto,
   VendorLoginDto,
@@ -42,7 +58,17 @@ import {
   UpdateOrderTrackingDto,
   VendorOrderSummaryDto,
 } from "../dto/order.dto";
-import { VendorProductQueryDto } from "../dto/product.dto";
+import {
+  CreateShippingProfileDto,
+  UpdateShippingProfileDto,
+  VendorProductQueryDto,
+} from "../dto/product.dto";
+import {
+  CreateShippingMethodDto,
+  CreateShippingRateRuleDto,
+  UpdateShippingMethodDto,
+  UpdateShippingRateRuleDto,
+} from "../dto/shipping.dto";
 import { OtpResponseDto, UpdateFcmTokenDto } from "../../auth/dto/auth.dto";
 
 @ApiTags("E-Commerce / Vendor")
@@ -50,6 +76,10 @@ import { OtpResponseDto, UpdateFcmTokenDto } from "../../auth/dto/auth.dto";
 export class VendorController {
   constructor(
     private readonly vendorService: VendorService,
+    private readonly vendorMarketService: VendorMarketService,
+    private readonly productMarketService: ProductMarketService,
+    private readonly shippingCalculationService: ShippingCalculationService,
+    private readonly carrierRegistry: CarrierRegistryService,
     private readonly authService: AuthService,
     private readonly ordersService: EcomOrdersService,
     private readonly productsService: EcomProductsService,
@@ -307,6 +337,342 @@ export class VendorController {
     return this.productsService.getMyProducts(req.user.id, query);
   }
 
+  // ─── International Markets, Warehouses, Delivery Zones & Exclusions ────────
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("markets")
+  @ApiOperation({ summary: "[Vendor] List operating country markets" })
+  listMarkets(@Request() req) {
+    return this.vendorMarketService.listMarkets(req.vendor.id);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Put("markets")
+  @ApiOperation({ summary: "[Vendor] Configure operating markets and primary business country" })
+  configureMarkets(@Request() req, @Body() dto: ConfigureVendorMarketsDto) {
+    return this.vendorMarketService.configureMarkets(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("markets")
+  @ApiOperation({ summary: "[Vendor] Add or upsert a single operating market" })
+  upsertMarket(@Request() req, @Body() dto: UpsertVendorMarketDto) {
+    return this.vendorMarketService.upsertMarket(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("markets/:countryCode")
+  @ApiOperation({ summary: "[Vendor] Update an operating market" })
+  updateMarket(
+    @Request() req,
+    @Param("countryCode") countryCode: string,
+    @Body() dto: UpdateVendorMarketDto,
+  ) {
+    return this.vendorMarketService.updateMarket(req.vendor.id, countryCode, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("markets/:countryCode")
+  @ApiOperation({ summary: "[Vendor] Remove an operating market" })
+  deleteMarket(@Request() req, @Param("countryCode") countryCode: string) {
+    return this.vendorMarketService.deleteMarket(req.vendor.id, countryCode);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("warehouses")
+  @ApiOperation({ summary: "[Vendor] List vendor warehouses" })
+  listWarehouses(@Request() req) {
+    return this.vendorMarketService.listWarehouses(req.vendor.id);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("warehouses")
+  @ApiOperation({ summary: "[Vendor] Create a fulfillment warehouse" })
+  createWarehouse(@Request() req, @Body() dto: CreateVendorWarehouseDto) {
+    return this.vendorMarketService.createWarehouse(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("warehouses/:warehouseId")
+  @ApiOperation({ summary: "[Vendor] Update a fulfillment warehouse" })
+  updateWarehouse(
+    @Request() req,
+    @Param("warehouseId", ParseIntPipe) warehouseId: number,
+    @Body() dto: UpdateVendorWarehouseDto,
+  ) {
+    return this.vendorMarketService.updateWarehouse(req.vendor.id, warehouseId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("warehouses/:warehouseId")
+  @ApiOperation({ summary: "[Vendor] Delete a fulfillment warehouse" })
+  deleteWarehouse(
+    @Request() req,
+    @Param("warehouseId", ParseIntPipe) warehouseId: number,
+  ) {
+    return this.vendorMarketService.deleteWarehouse(req.vendor.id, warehouseId);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("delivery-zones")
+  @ApiOperation({ summary: "[Vendor] List delivery coverage zones" })
+  listDeliveryZones(@Request() req, @Query("countryCode") countryCode?: string) {
+    return this.vendorMarketService.listDeliveryZones(req.vendor.id, countryCode);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("delivery-zones")
+  @ApiOperation({ summary: "[Vendor] Create a delivery coverage zone" })
+  createDeliveryZone(@Request() req, @Body() dto: CreateDeliveryZoneDto) {
+    return this.vendorMarketService.createDeliveryZone(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("delivery-zones/:zoneId")
+  @ApiOperation({ summary: "[Vendor] Update a delivery coverage zone" })
+  updateDeliveryZone(
+    @Request() req,
+    @Param("zoneId", ParseIntPipe) zoneId: number,
+    @Body() dto: UpdateDeliveryZoneDto,
+  ) {
+    return this.vendorMarketService.updateDeliveryZone(req.vendor.id, zoneId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("delivery-zones/:zoneId")
+  @ApiOperation({ summary: "[Vendor] Delete a delivery coverage zone" })
+  deleteDeliveryZone(
+    @Request() req,
+    @Param("zoneId", ParseIntPipe) zoneId: number,
+  ) {
+    return this.vendorMarketService.deleteDeliveryZone(req.vendor.id, zoneId);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("delivery-exclusions")
+  @ApiOperation({ summary: "[Vendor] List delivery exclusions" })
+  listDeliveryExclusions(
+    @Request() req,
+    @Query("countryCode") countryCode?: string,
+  ) {
+    return this.vendorMarketService.listDeliveryExclusions(
+      req.vendor.id,
+      countryCode,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("delivery-exclusions")
+  @ApiOperation({ summary: "[Vendor] Create a delivery exclusion rule" })
+  createDeliveryExclusion(
+    @Request() req,
+    @Body() dto: CreateDeliveryExclusionDto,
+  ) {
+    return this.vendorMarketService.createDeliveryExclusion(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("delivery-exclusions/:exclusionId")
+  @ApiOperation({ summary: "[Vendor] Update a delivery exclusion rule" })
+  updateDeliveryExclusion(
+    @Request() req,
+    @Param("exclusionId", ParseIntPipe) exclusionId: number,
+    @Body() dto: UpdateDeliveryExclusionDto,
+  ) {
+    return this.vendorMarketService.updateDeliveryExclusion(
+      req.vendor.id,
+      exclusionId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("delivery-exclusions/:exclusionId")
+  @ApiOperation({ summary: "[Vendor] Delete a delivery exclusion rule" })
+  deleteDeliveryExclusion(
+    @Request() req,
+    @Param("exclusionId", ParseIntPipe) exclusionId: number,
+  ) {
+    return this.vendorMarketService.deleteDeliveryExclusion(
+      req.vendor.id,
+      exclusionId,
+    );
+  }
+
+  // ─── Vendor Shipping Profiles ──────────────────────────────────────────────
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("shipping-profiles")
+  @ApiOperation({ summary: "[Vendor] List reusable shipping profiles" })
+  listShippingProfiles(@Request() req) {
+    return this.productMarketService.listShippingProfiles(req.vendor.id);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("shipping-profiles")
+  @ApiOperation({ summary: "[Vendor] Create a reusable shipping profile" })
+  createShippingProfile(
+    @Request() req,
+    @Body() dto: CreateShippingProfileDto,
+  ) {
+    return this.productMarketService.createShippingProfile(req.vendor.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("shipping-profiles/:profileId")
+  @ApiOperation({ summary: "[Vendor] Update a reusable shipping profile" })
+  updateShippingProfile(
+    @Request() req,
+    @Param("profileId", ParseIntPipe) profileId: number,
+    @Body() dto: UpdateShippingProfileDto,
+  ) {
+    return this.productMarketService.updateShippingProfile(
+      req.vendor.id,
+      profileId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("shipping-profiles/:profileId")
+  @ApiOperation({ summary: "[Vendor] Delete a reusable shipping profile" })
+  deleteShippingProfile(
+    @Request() req,
+    @Param("profileId", ParseIntPipe) profileId: number,
+  ) {
+    return this.productMarketService.deleteShippingProfile(
+      req.vendor.id,
+      profileId,
+    );
+  }
+
+  // ─── Vendor Shipping Methods & Rate Rules ─────────────────────────────────
+
+  @Get("shipping-carriers")
+  @ApiOperation({ summary: "List supported international carrier adapters" })
+  listShippingCarriers() {
+    return this.carrierRegistry.listSupportedCarriers();
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Get("shipping-methods")
+  @ApiOperation({ summary: "[Vendor] List shipping methods and rate rules" })
+  listShippingMethods(@Request() req) {
+    return this.shippingCalculationService.listShippingMethods(req.vendor.id);
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("shipping-methods")
+  @ApiOperation({ summary: "[Vendor] Create a shipping method with optional rate rules" })
+  createShippingMethod(
+    @Request() req,
+    @Body() dto: CreateShippingMethodDto,
+  ) {
+    return this.shippingCalculationService.createShippingMethod(
+      req.vendor.id,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("shipping-methods/:methodId")
+  @ApiOperation({ summary: "[Vendor] Update a shipping method" })
+  updateShippingMethod(
+    @Request() req,
+    @Param("methodId", ParseIntPipe) methodId: number,
+    @Body() dto: UpdateShippingMethodDto,
+  ) {
+    return this.shippingCalculationService.updateShippingMethod(
+      req.vendor.id,
+      methodId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("shipping-methods/:methodId")
+  @ApiOperation({ summary: "[Vendor] Delete a shipping method" })
+  deleteShippingMethod(
+    @Request() req,
+    @Param("methodId", ParseIntPipe) methodId: number,
+  ) {
+    return this.shippingCalculationService.deleteShippingMethod(
+      req.vendor.id,
+      methodId,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Post("shipping-methods/:methodId/rate-rules")
+  @ApiOperation({ summary: "[Vendor] Add a country/region shipping rate rule to a method" })
+  addRateRule(
+    @Request() req,
+    @Param("methodId", ParseIntPipe) methodId: number,
+    @Body() dto: CreateShippingRateRuleDto,
+  ) {
+    return this.shippingCalculationService.addRateRule(
+      req.vendor.id,
+      methodId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Patch("shipping-rate-rules/:ruleId")
+  @ApiOperation({ summary: "[Vendor] Update a shipping rate rule" })
+  updateRateRule(
+    @Request() req,
+    @Param("ruleId", ParseIntPipe) ruleId: number,
+    @Body() dto: UpdateShippingRateRuleDto,
+  ) {
+    return this.shippingCalculationService.updateRateRule(
+      req.vendor.id,
+      ruleId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard, VendorGuard)
+  @ApiBearerAuth()
+  @Delete("shipping-rate-rules/:ruleId")
+  @ApiOperation({ summary: "[Vendor] Delete a shipping rate rule" })
+  deleteRateRule(
+    @Request() req,
+    @Param("ruleId", ParseIntPipe) ruleId: number,
+  ) {
+    return this.shippingCalculationService.deleteRateRule(
+      req.vendor.id,
+      ruleId,
+    );
+  }
+
   // ─── Public Vendor Profile ──────────────────────────────────────────────────
 
   @Get(":vendorId")
@@ -336,5 +702,17 @@ export class VendorController {
     @Body() dto: AdminUpdateVendorDto,
   ) {
     return this.vendorService.adminUpdate(vendorId, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @Patch(":vendorId/approval")
+  @ApiOperation({ summary: "[Admin] Update vendor approval status" })
+  @ApiParam({ name: "vendorId", type: Number })
+  adminUpdateApproval(
+    @Param("vendorId", ParseIntPipe) vendorId: number,
+    @Body() dto: AdminUpdateVendorApprovalDto,
+  ) {
+    return this.vendorService.updateApproval(vendorId, dto);
   }
 }

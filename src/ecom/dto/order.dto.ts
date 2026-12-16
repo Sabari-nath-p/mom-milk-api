@@ -6,11 +6,34 @@ import {
   IsDateString,
   IsInt,
   IsBoolean,
+  IsArray,
+  Length,
   Min,
   MaxLength,
+  ValidateNested,
 } from "class-validator";
 import { Type, Transform } from "class-transformer";
 import { EcomOrderStatus } from "@prisma/client";
+
+export * from "./shipment.dto";
+
+export class SelectedVendorShippingDto {
+  @ApiProperty({ example: 1 })
+  @Type(() => Number)
+  @IsInt()
+  vendorId: number;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  warehouseId?: number;
+
+  @ApiProperty({ example: 5 })
+  @Type(() => Number)
+  @IsInt()
+  shippingMethodId: number;
+}
 
 export class PlaceOrderDto {
   @ApiPropertyOptional({
@@ -32,15 +55,46 @@ export class PlaceOrderDto {
   @IsString()
   shippingPhone?: string;
 
-  @ApiPropertyOptional({ description: "Delivery address" })
+  @ApiPropertyOptional({ description: "Delivery address line 1" })
   @IsOptional()
   @IsString()
   shippingAddress?: string;
 
-  @ApiPropertyOptional({ description: "Delivery zipcode" })
+  @ApiPropertyOptional({ description: "Delivery address line 2" })
+  @IsOptional()
+  @IsString()
+  shippingAddressLine2?: string;
+
+  @ApiPropertyOptional({ description: "Delivery city or locality" })
+  @IsOptional()
+  @IsString()
+  shippingCity?: string;
+
+  @ApiPropertyOptional({ description: "Delivery state / province / emirate code" })
+  @IsOptional()
+  @IsString()
+  shippingRegionCode?: string;
+
+  @ApiPropertyOptional({ example: "US", description: "Destination ISO 3166-1 alpha-2 country code" })
+  @IsOptional()
+  @IsString()
+  @Length(2, 2)
+  shippingCountryCode?: string;
+
+  @ApiPropertyOptional({ description: "Delivery zipcode / postal code" })
   @IsOptional()
   @IsString()
   shippingZipcode?: string;
+
+  @ApiPropertyOptional({
+    type: [SelectedVendorShippingDto],
+    description: "Chosen shipping method ID per vendor/warehouse group during multi-vendor checkout",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SelectedVendorShippingDto)
+  selectedShippingMethods?: SelectedVendorShippingDto[];
 }
 
 export class UpdateOrderStatusDto {

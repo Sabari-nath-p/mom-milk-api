@@ -21,6 +21,7 @@ import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { VendorGuard } from "../../auth/guards/vendor.guard";
 import { EcomOrdersService } from "../services/ecom-orders.service";
+import { ShipmentsService } from "../services/shipments.service";
 import {
   PlaceOrderDto,
   UpdateOrderStatusDto,
@@ -29,6 +30,10 @@ import {
   VendorOrderQueryDto,
   VendorOrderSummaryDto,
   OrderTrackingDetailDto,
+  CreateShipmentDto,
+  UpdateShipmentStatusDto,
+  RequestShipmentReturnDto,
+  UpdateVendorOrderStatusDto,
 } from "../dto/order.dto";
 
 @ApiTags("E-Commerce / Orders")
@@ -36,7 +41,10 @@ import {
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth()
 export class EcomOrdersController {
-  constructor(private readonly ordersService: EcomOrdersService) {}
+  constructor(
+    private readonly ordersService: EcomOrdersService,
+    private readonly shipmentsService: ShipmentsService,
+  ) {}
 
   // ─── Buyer ────────────────────────────────────────────────────────────────
 
@@ -84,7 +92,99 @@ export class EcomOrdersController {
     return this.ordersService.cancelOrder(req.user.id, orderId);
   }
 
-  // ─── Vendor: Incoming Orders, Tracking, and Details ───────────────────────
+  @Get("my/:orderId/shipments")
+  @ApiOperation({ summary: "List all shipments and tracking events across vendors for my order" })
+  @ApiParam({ name: "orderId", type: Number })
+  listOrderShipments(
+    @Request() req,
+    @Param("orderId", ParseIntPipe) orderId: number,
+  ) {
+    return this.shipmentsService.listOrderShipments(req.user.id, orderId);
+  }
+
+  @Get("shipments/:shipmentId/tracking")
+  @ApiOperation({ summary: "Get tracking timeline and carrier link for a specific shipment" })
+  @ApiParam({ name: "shipmentId", type: Number })
+  getShipmentTracking(
+    @Request() req,
+    @Param("shipmentId", ParseIntPipe) shipmentId: number,
+  ) {
+    return this.shipmentsService.getShipmentTracking(req.user.id, shipmentId);
+  }
+
+  @Post("shipments/:shipmentId/return-request")
+  @ApiOperation({ summary: "Request a return for a delivered shipment" })
+  @ApiParam({ name: "shipmentId", type: Number })
+  requestShipmentReturn(
+    @Request() req,
+    @Param("shipmentId", ParseIntPipe) shipmentId: number,
+    @Body() dto: RequestShipmentReturnDto,
+  ) {
+    return this.shipmentsService.requestReturn(req.user.id, shipmentId, dto);
+  }
+
+  // ─── Vendor: Incoming Orders, Sub-Orders, Shipments & Tracking ────────────
+
+  @UseGuards(VendorGuard)
+  @Get("vendor/sub-orders")
+  @ApiOperation({ summary: "[Vendor] List vendor-specific order fulfilment records" })
+  listVendorSubOrders(@Request() req, @Query() query: VendorOrderQueryDto) {
+    return this.shipmentsService.listVendorSubOrders(req.user.id, {
+      status: query.status,
+      page: query.page,
+      limit: query.limit,
+    });
+  }
+
+  @UseGuards(VendorGuard)
+  @Get("vendor/sub-orders/:vendorOrderId")
+  @ApiOperation({ summary: "[Vendor] Get vendor sub-order detail with shipments" })
+  getVendorSubOrderDetail(
+    @Request() req,
+    @Param("vendorOrderId", ParseIntPipe) vendorOrderId: number,
+  ) {
+    return this.shipmentsService.getVendorSubOrderDetail(
+      req.user.id,
+      vendorOrderId,
+    );
+  }
+
+  @UseGuards(VendorGuard)
+  @Patch("vendor/sub-orders/:vendorOrderId/status")
+  @ApiOperation({ summary: "[Vendor] Update vendor sub-order status (aggregates to parent order)" })
+  updateVendorSubOrderStatus(
+    @Request() req,
+    @Param("vendorOrderId", ParseIntPipe) vendorOrderId: number,
+    @Body() dto: UpdateVendorOrderStatusDto,
+  ) {
+    return this.shipmentsService.updateVendorOrderStatus(
+      req.user.id,
+      vendorOrderId,
+      dto,
+    );
+  }
+
+  @UseGuards(VendorGuard)
+  @Post("vendor/shipments")
+  @ApiOperation({ summary: "[Vendor] Create a shipment for full or partial items of a vendor sub-order" })
+  createShipment(@Request() req, @Body() dto: CreateShipmentDto) {
+    return this.shipmentsService.createShipment(req.user.id, dto);
+  }
+
+  @UseGuards(VendorGuard)
+  @Patch("vendor/shipments/:shipmentId/status")
+  @ApiOperation({ summary: "[Vendor] Update shipment status and append tracking history event" })
+  updateShipmentStatus(
+    @Request() req,
+    @Param("shipmentId", ParseIntPipe) shipmentId: number,
+    @Body() dto: UpdateShipmentStatusDto,
+  ) {
+    return this.shipmentsService.updateShipmentStatus(
+      req.user.id,
+      shipmentId,
+      dto,
+    );
+  }
 
   @UseGuards(VendorGuard)
   @Get("vendor/summary")
@@ -202,6 +302,29 @@ export class EcomOrdersController {
     return this.ordersService.updateOrderStatus(
       req.user.id,
       orderId,
+      dto,
+      true,
+    );
+  }
+
+  @UseGuards(AdminGuard)
+  @Post("admin/shipments")
+  @ApiOperation({ summary: "[Admin] Create shipment for any vendor sub-order" })
+  adminCreateShipment(@Request() req, @Body() dto: CreateShipmentDto) {
+    return this.shipmentsService.createShipment(req.user.id, dto, true);
+  }
+
+  @UseGuards(AdminGuard)
+  @Patch("admin/shipments/:shipmentId/status")
+  @ApiOperation({ summary: "[Admin] Update status/tracking event for any shipment" })
+  adminUpdateShipmentStatus(
+    @Request() req,
+    @Param("shipmentId", ParseIntPipe) shipmentId: number,
+    @Body() dto: UpdateShipmentStatusDto,
+  ) {
+    return this.shipmentsService.updateShipmentStatus(
+      req.user.id,
+      shipmentId,
       dto,
       true,
     );

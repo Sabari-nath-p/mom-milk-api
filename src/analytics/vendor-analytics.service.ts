@@ -897,15 +897,29 @@ export class VendorAnalyticsService {
 
   private async resolveCurrency(
     zipcode?: string | null,
+    countryCode?: string | null,
   ): Promise<{ symbol: string; code: string }> {
+    if (countryCode) {
+      const country = await this.prisma.country.findUnique({
+        where: { code: countryCode.toUpperCase() },
+        select: { currencyCode: true, currencySymbol: true },
+      });
+      if (country) {
+        return { symbol: country.currencySymbol, code: country.currencyCode };
+      }
+    }
     if (!zipcode) return { symbol: "$", code: "USD" };
-    const zipData = await this.prisma.zipCode.findUnique({
+    const zipData = await this.prisma.zipCode.findFirst({
       where: { zipcode },
-      select: { country: true },
+      select: { country: true, countryCode: true },
     });
+    const code = zipData?.countryCode?.trim().toUpperCase();
     const country = zipData?.country?.trim().toLowerCase();
-    if (country === "india" || country === "in") {
+    if (code === "IN" || country === "india" || country === "in") {
       return { symbol: "₹", code: "INR" };
+    }
+    if (code === "AE" || country === "uae" || country === "united arab emirates") {
+      return { symbol: "AED", code: "AED" };
     }
     return { symbol: "$", code: "USD" };
   }

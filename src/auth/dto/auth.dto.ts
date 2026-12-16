@@ -388,20 +388,47 @@ export class RegisterVendorDto {
   @IsString()
   logoUrl?: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: "600001",
-    description: "Store location zipcode",
+    description: "Store location zipcode / postal code (optional for countries without postal codes)",
   })
+  @IsOptional()
   @IsString()
-  zipcode: string;
+  zipcode?: string;
 
   @ApiPropertyOptional({
     example: "123 Market Road, Chennai",
-    description: "Store physical address",
+    description: "Store physical address line 1",
   })
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({ example: "Suite 200", description: "Address line 2" })
+  @IsOptional()
+  @IsString()
+  addressLine2?: string;
+
+  @ApiPropertyOptional({ example: "Chennai", description: "City or locality name" })
+  @IsOptional()
+  @IsString()
+  cityName?: string;
+
+  @ApiPropertyOptional({ example: "TN", description: "State / province / emirate code" })
+  @IsOptional()
+  @IsString()
+  regionCode?: string;
+
+  @ApiPropertyOptional({ example: "IN", description: "Primary business country (ISO 3166-1 alpha-2)" })
+  @IsOptional()
+  @IsString()
+  primaryCountryCode?: string;
+
+  @ApiPropertyOptional({ example: ["IN", "US"], description: "Initial operating selling country codes" })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  operatingCountries?: string[];
 }
 
 export class UpdateVendorPasswordDto {

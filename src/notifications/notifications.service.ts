@@ -55,7 +55,7 @@ export class NotificationsService {
 
     try {
       // 1. Resolve source coordinates
-      const sourceLocation = await this.prisma.zipCode.findUnique({
+      const sourceLocation = await this.prisma.zipCode.findFirst({
         where: { zipcode: sourceZipcode },
         select: { latitude: true, longitude: true },
       });

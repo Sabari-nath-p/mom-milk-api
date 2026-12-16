@@ -25,11 +25,91 @@ import { GeolocationService } from "../services/geolocation.service";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { CreateZipCodeDto, UpdateZipCodeDto } from "../dto/request.dto";
+import {
+  AdminDivisionQueryDto,
+  CitySearchQueryDto,
+  CountryQueryDto,
+  CreateAdminDivisionDto,
+  CreateCityDto,
+  PostalCodeSearchQueryDto,
+  UpsertCountryDto,
+  ValidateAddressDto,
+} from "../dto/geography.dto";
 
 @ApiTags("Geolocation & ZipCodes")
 @Controller("geolocation")
 export class GeolocationController {
   constructor(private readonly geolocationService: GeolocationService) {}
+
+  // ─── International Geography Endpoints ─────────────────────────────────────
+
+  @Get("countries")
+  @ApiOperation({ summary: "List supported countries (ISO 3166-1 alpha-2)" })
+  listCountries(@Query() query: CountryQueryDto) {
+    return this.geolocationService.listCountries(query);
+  }
+
+  @Get("countries/:code")
+  @ApiOperation({ summary: "Get country master metadata and address rules" })
+  @ApiParam({ name: "code", example: "US" })
+  getCountry(@Param("code") code: string) {
+    return this.geolocationService.getCountryByCode(code);
+  }
+
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @Post("countries")
+  @ApiOperation({ summary: "[Admin] Create or update a country master record" })
+  upsertCountry(@Body() dto: UpsertCountryDto) {
+    return this.geolocationService.upsertCountry(dto);
+  }
+
+  @Get("countries/:code/divisions")
+  @ApiOperation({
+    summary: "List administrative divisions (states, provinces, emirates) for a country",
+  })
+  @ApiParam({ name: "code", example: "US" })
+  listAdminDivisions(
+    @Param("code") code: string,
+    @Query() query: AdminDivisionQueryDto,
+  ) {
+    return this.geolocationService.listAdminDivisions(code, query);
+  }
+
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @Post("divisions")
+  @ApiOperation({ summary: "[Admin] Create or update an administrative division" })
+  createAdminDivision(@Body() dto: CreateAdminDivisionDto) {
+    return this.geolocationService.createAdminDivision(dto);
+  }
+
+  @Get("cities")
+  @ApiOperation({ summary: "Search cities and localities" })
+  searchCities(@Query() query: CitySearchQueryDto) {
+    return this.geolocationService.searchCities(query);
+  }
+
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @Post("cities")
+  @ApiOperation({ summary: "[Admin] Create a city or locality" })
+  createCity(@Body() dto: CreateCityDto) {
+    return this.geolocationService.createCity(dto);
+  }
+
+  @Get("postal-codes")
+  @ApiOperation({ summary: "Search country-scoped postal codes" })
+  searchPostalCodes(@Query() query: PostalCodeSearchQueryDto) {
+    return this.geolocationService.searchPostalCodes(query);
+  }
+
+  @Post("address/validate")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Validate international address against country rules" })
+  validateAddress(@Body() dto: ValidateAddressDto) {
+    return this.geolocationService.validateInternationalAddress(dto);
+  }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @ApiBearerAuth()
@@ -62,6 +142,7 @@ export class GeolocationController {
     name: "q",
     description: "Search query (zipcode, place name, or country)",
   })
+  @ApiQuery({ name: "countryCode", required: false, description: "Optional ISO country code" })
   @ApiQuery({ name: "page", required: false, description: "Page number" })
   @ApiQuery({ name: "limit", required: false, description: "Items per page" })
   @ApiResponse({
@@ -72,21 +153,27 @@ export class GeolocationController {
     @Query("q") query: string,
     @Query("page") page: string = "1",
     @Query("limit") limit: string = "20",
+    @Query("countryCode") countryCode?: string,
   ) {
     return this.geolocationService.searchZipCodes(
       query,
       parseInt(page),
       parseInt(limit),
+      countryCode,
     );
   }
 
   @Get("zipcodes/:zipcode")
   @ApiOperation({ summary: "Get zipcode by code" })
   @ApiParam({ name: "zipcode", description: "Zipcode to retrieve" })
+  @ApiQuery({ name: "countryCode", required: false })
   @ApiResponse({ status: 200, description: "Zipcode found" })
   @ApiResponse({ status: 404, description: "Zipcode not found" })
-  async getZipCode(@Param("zipcode") zipcode: string) {
-    return this.geolocationService.findZipCodeByCode(zipcode);
+  async getZipCode(
+    @Param("zipcode") zipcode: string,
+    @Query("countryCode") countryCode?: string,
+  ) {
+    return this.geolocationService.findZipCodeByCode(zipcode, countryCode);
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)

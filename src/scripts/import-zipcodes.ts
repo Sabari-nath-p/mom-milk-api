@@ -60,7 +60,12 @@ class ZipcodeImporter {
    */
   async upsertZipCode(data: ZipCodeData): Promise<void> {
     await this.prisma.zipCode.upsert({
-      where: { zipcode: data.zipcode },
+      where: {
+        country_zipcode: {
+          country: data.country,
+          zipcode: data.zipcode,
+        },
+      },
       update: {
         placeName: data.placeName,
         latitude: data.latitude,

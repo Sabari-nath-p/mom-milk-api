@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Logger,
+  Optional,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { EcomCartService } from "./ecom-cart.service";
@@ -15,10 +16,15 @@ import {
   VendorOrderQueryDto,
   VendorNotificationQueryDto,
 } from "../dto/order.dto";
-import { EcomOrderStatus } from "@prisma/client";
+import { EcomOrderStatus, Prisma } from "@prisma/client";
 import { VendorService } from "./vendor.service";
 import { MailService } from "../../mail/mail.service";
 import { FirebaseService } from "../../firebase/firebase.service";
+import {
+  DeliveryEligibilityService,
+  DestinationAddress,
+} from "./delivery-eligibility.service";
+import { ShippingCalculationService } from "./shipping-calculation.service";
 
 interface StoredTrackingHistoryEntry {
   status: string;
@@ -73,6 +79,21 @@ const ORDER_INCLUDE = {
       },
     },
   },
+  vendorOrders: {
+    include: {
+      vendor: { select: { id: true, storeName: true } },
+      warehouse: true,
+      shippingMethod: true,
+      shipments: {
+        include: {
+          items: true,
+          events: { orderBy: { occurredAt: "desc" as const } },
+        },
+        orderBy: { createdAt: "desc" as const },
+      },
+      items: true,
+    },
+  },
   user: { select: { id: true, name: true, email: true, phone: true } },
 };
 
@@ -86,6 +107,8 @@ export class EcomOrdersService {
     private vendorService: VendorService,
     private mailService: MailService,
     private firebaseService: FirebaseService,
+    @Optional() private deliveryEligibilityService?: DeliveryEligibilityService,
+    @Optional() private shippingCalculationService?: ShippingCalculationService,
   ) {}
 
   // ─── Tracking Helpers ──────────────────────────────────────────────────────
@@ -231,8 +254,15 @@ export class EcomOrdersService {
       0,
     );
 
+    const filteredVendorOrders = vendorId && Array.isArray(order.vendorOrders)
+      ? order.vendorOrders.filter((vo: any) => vo.vendorId === vendorId)
+      : order.vendorOrders;
+
     return {
       ...order,
+      ...(filteredVendorOrders !== undefined && {
+        vendorOrders: filteredVendorOrders,
+      }),
       notes: customerNotes,
       items: formattedItems,
       vendorSubtotal,
@@ -260,11 +290,21 @@ export class EcomOrdersService {
       throw new BadRequestException("Your cart is empty");
     }
 
-    // Validate stock and calculate total
+    // International multi-vendor checkout when shippingCountryCode is provided
+    if (
+      dto.shippingCountryCode &&
+      this.deliveryEligibilityService &&
+      this.shippingCalculationService
+    ) {
+      return this.placeInternationalMultiVendorOrder(userId, dto, cartItems);
+    }
+
+    // Legacy checkout path (preserved for backward compatibility)
     let totalAmount = 0;
     const orderItems: {
       productId: number;
       variantId: number | null;
+      vendorId?: number;
       productName: string;
       variantName: string | null;
       unitPrice: number;
@@ -290,6 +330,7 @@ export class EcomOrdersService {
       orderItems.push({
         productId: product.id,
         variantId: variant?.id ?? null,
+        vendorId: product.vendorId,
         productName: product.name,
         variantName: variant?.name ?? null,
         unitPrice,
@@ -323,8 +364,47 @@ export class EcomOrdersService {
       initialTracking,
     );
 
-    // Create order + deduct stock in a transaction
+    // Create order + atomically deduct stock in a transaction
     const order = await this.prisma.$transaction(async (tx) => {
+      // Deduct stock first using atomic compare-and-decrement when available
+      for (const item of cartItems) {
+        if (item.variant) {
+          if (typeof (tx.ecomProductVariant as any)?.updateMany === "function") {
+            const res = await tx.ecomProductVariant.updateMany({
+              where: { id: item.variant.id, stock: { gte: item.quantity } },
+              data: { stock: { decrement: item.quantity } },
+            });
+            if (res.count === 0) {
+              throw new BadRequestException(
+                `Insufficient stock for variant #${item.variant.id}`,
+              );
+            }
+          } else {
+            await tx.ecomProductVariant.update({
+              where: { id: item.variant.id },
+              data: { stock: { decrement: item.quantity } },
+            });
+          }
+        } else {
+          if (typeof (tx.ecomProduct as any)?.updateMany === "function") {
+            const res = await tx.ecomProduct.updateMany({
+              where: { id: item.productId, stock: { gte: item.quantity } },
+              data: { stock: { decrement: item.quantity } },
+            });
+            if (res.count === 0) {
+              throw new BadRequestException(
+                `Insufficient stock for product #${item.productId}`,
+              );
+            }
+          } else {
+            await tx.ecomProduct.update({
+              where: { id: item.productId },
+              data: { stock: { decrement: item.quantity } },
+            });
+          }
+        }
+      }
+
       const newOrder = await tx.ecomOrder.create({
         data: {
           userId,
@@ -334,25 +414,12 @@ export class EcomOrdersService {
           shippingPhone: dto.shippingPhone,
           shippingAddress: dto.shippingAddress,
           shippingZipcode: dto.shippingZipcode,
-          items: { create: orderItems },
+          items: {
+            create: orderItems.map(({ vendorId: _vid, ...rest }) => rest),
+          },
         },
         include: ORDER_INCLUDE,
       });
-
-      // Deduct stock
-      for (const item of cartItems) {
-        if (item.variant) {
-          await tx.ecomProductVariant.update({
-            where: { id: item.variant.id },
-            data: { stock: { decrement: item.quantity } },
-          });
-        } else {
-          await tx.ecomProduct.update({
-            where: { id: item.productId },
-            data: { stock: { decrement: item.quantity } },
-          });
-        }
-      }
 
       // Clear cart
       const cart = await tx.ecomCart.findUnique({ where: { userId } });
@@ -364,6 +431,371 @@ export class EcomOrdersService {
     });
 
     // Notify each vendor whose products are included in this order (non-blocking)
+    this.notifyVendorsOfNewOrder(order).catch((err) => {
+      this.logger.error("Failed to notify vendors of new order:", err);
+    });
+
+    return this.formatOrderResponse(order);
+  }
+
+  private async placeInternationalMultiVendorOrder(
+    userId: number,
+    dto: PlaceOrderDto,
+    cartItems: any[],
+  ) {
+    const destination: DestinationAddress = {
+      countryCode: dto.shippingCountryCode!.trim().toUpperCase(),
+      regionCode: dto.shippingRegionCode?.trim(),
+      cityName: dto.shippingCity?.trim(),
+      postalCode: dto.shippingZipcode?.trim(),
+    };
+
+    const productIds = [...new Set(cartItems.map((c) => c.productId))];
+    const fullProducts = await this.prisma.ecomProduct.findMany({
+      where: { id: { in: productIds } },
+      include: { shippingProfile: true, vendor: true },
+    });
+    const productMap = new Map(fullProducts.map((p) => [p.id, p]));
+
+    const selectionMap = new Map<string, number>();
+    const vendorFallbackSelection = new Map<number, number>();
+    for (const sel of dto.selectedShippingMethods ?? []) {
+      if (sel.warehouseId !== undefined) {
+        selectionMap.set(`${sel.vendorId}:${sel.warehouseId}`, sel.shippingMethodId);
+      } else {
+        vendorFallbackSelection.set(sel.vendorId, sel.shippingMethodId);
+      }
+    }
+
+    const groups = new Map<
+      string,
+      {
+        vendorId: number;
+        warehouseId: number | null;
+        isRemoteArea: boolean;
+        currency: string;
+        itemsSubtotal: Prisma.Decimal;
+        calcItems: any[];
+        lineItems: {
+          cartItem: any;
+          productName: string;
+          variantName: string | null;
+          vendorId: number;
+          warehouseId: number | null;
+          unitPriceDecimal: Prisma.Decimal;
+          lineTotalDecimal: Prisma.Decimal;
+          currency: string;
+        }[];
+      }
+    >();
+
+    const eligibilitySnapshot: any[] = [];
+
+    // 1. Independently revalidate every item server-side
+    for (const item of cartItems) {
+      const fullProduct = productMap.get(item.productId) ?? item.product;
+      const variant = item.variant;
+      const elig = await this.deliveryEligibilityService!.checkProductEligibility({
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+        destination,
+        requireFullAddress: true,
+      });
+
+      eligibilitySnapshot.push({
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+        deliverable: elig.deliverable,
+        reason: elig.reason,
+        warehouseId: elig.warehouseId,
+      });
+
+      if (!elig.deliverable) {
+        throw new BadRequestException({
+          message: elig.message,
+          reason: elig.reason,
+          productId: item.productId,
+          variantId: item.variantId,
+        });
+      }
+
+      const unitPriceDecimal = new Prisma.Decimal(
+        elig.marketPrice ?? (variant ? variant.price : fullProduct.basePrice),
+      ).toDecimalPlaces(2);
+      const lineTotalDecimal = unitPriceDecimal
+        .mul(item.quantity)
+        .toDecimalPlaces(2);
+      const currency = elig.currency || "USD";
+      const warehouseId = elig.warehouseId ?? null;
+      const key = `${elig.vendorId}:${warehouseId ?? 0}`;
+
+      if (!groups.has(key)) {
+        groups.set(key, {
+          vendorId: elig.vendorId!,
+          warehouseId,
+          isRemoteArea: Boolean(elig.isRemoteArea),
+          currency,
+          itemsSubtotal: new Prisma.Decimal(0),
+          calcItems: [],
+          lineItems: [],
+        });
+      }
+
+      const grp = groups.get(key)!;
+      grp.itemsSubtotal = grp.itemsSubtotal.plus(lineTotalDecimal);
+      grp.calcItems.push({
+        product: fullProduct,
+        variant,
+        quantity: item.quantity,
+        unitPriceDecimal,
+        currency,
+      });
+      grp.lineItems.push({
+        cartItem: item,
+        productName: fullProduct.name,
+        variantName: variant?.name ?? null,
+        vendorId: elig.vendorId!,
+        warehouseId,
+        unitPriceDecimal,
+        lineTotalDecimal,
+        currency,
+      });
+    }
+
+    // 2. Calculate shipping & customs per vendor/warehouse fulfilment group
+    let grandSubtotal = new Prisma.Decimal(0);
+    let grandShipping = new Prisma.Decimal(0);
+    let grandCustoms = new Prisma.Decimal(0);
+    const preparedVendorOrders: Array<{
+      grp: any;
+      quote: any;
+      totalAmount: Prisma.Decimal;
+      estimatedDelivery: Date;
+    }> = [];
+
+    for (const [key, grp] of groups.entries()) {
+      const quotes =
+        await this.shippingCalculationService!.calculateShippingOptions({
+          vendorId: grp.vendorId,
+          warehouseId: grp.warehouseId,
+          destination,
+          items: grp.calcItems,
+          isRemoteArea: grp.isRemoteArea,
+        });
+
+      if (quotes.length === 0) {
+        throw new BadRequestException(
+          `No valid shipping method available for vendor #${grp.vendorId} to ${destination.countryCode}`,
+        );
+      }
+
+      const requestedMethodId =
+        selectionMap.get(key) ?? vendorFallbackSelection.get(grp.vendorId);
+      const chosenQuote = requestedMethodId
+        ? quotes.find((q) => q.shippingMethodId === requestedMethodId)
+        : quotes[0];
+
+      if (!chosenQuote) {
+        throw new BadRequestException(
+          `Requested shipping method #${requestedMethodId} is invalid or unavailable for vendor #${grp.vendorId}`,
+        );
+      }
+
+      const shippingAmount = new Prisma.Decimal(chosenQuote.shippingAmount);
+      const customsDutyAmount = new Prisma.Decimal(chosenQuote.customsDutyAmount);
+      const groupTotal = grp.itemsSubtotal
+        .plus(shippingAmount)
+        .plus(customsDutyAmount)
+        .toDecimalPlaces(2);
+
+      grandSubtotal = grandSubtotal.plus(grp.itemsSubtotal);
+      grandShipping = grandShipping.plus(shippingAmount);
+      grandCustoms = grandCustoms.plus(customsDutyAmount);
+
+      preparedVendorOrders.push({
+        grp,
+        quote: chosenQuote,
+        totalAmount: groupTotal,
+        estimatedDelivery: new Date(
+          Date.now() + (chosenQuote.estimatedMaxDays || 7) * 86400000,
+        ),
+      });
+    }
+
+    const grandTotal = grandSubtotal
+      .plus(grandShipping)
+      .plus(grandCustoms)
+      .toDecimalPlaces(2);
+    const orderCurrency = preparedVendorOrders[0]?.grp.currency || "USD";
+
+    const initialTracking: StoredTrackingData = {
+      trackingNumber: null,
+      carrier: null,
+      trackingUrl: null,
+      estimatedDelivery: null,
+      shippedAt: null,
+      deliveredAt: null,
+      trackingNotes: null,
+      history: [
+        {
+          status: EcomOrderStatus.PENDING,
+          carrier: null,
+          trackingNumber: null,
+          notes: "Multi-vendor order placed by customer",
+          timestamp: new Date().toISOString(),
+          updatedBy: "BUYER",
+        },
+      ],
+    };
+
+    const notesPayload = this.serializeOrderNotes(
+      dto.notes || null,
+      initialTracking,
+    );
+
+    // 3. Atomic transaction: reserve/deduct stock conditionally & create parent + sub-orders
+    const order = await this.prisma.$transaction(async (tx) => {
+      for (const { grp } of preparedVendorOrders) {
+        for (const li of grp.lineItems) {
+          const item = li.cartItem;
+
+          if (li.warehouseId !== null && (tx as any).productInventory) {
+            const variantKey = item.variantId ?? 0;
+            const invRow = await tx.productInventory.findUnique({
+              where: {
+                warehouseId_productId_variantKey: {
+                  warehouseId: li.warehouseId,
+                  productId: item.productId,
+                  variantKey,
+                },
+              },
+            });
+            if (
+              !invRow ||
+              !invRow.isActive ||
+              invRow.quantity - invRow.reservedQuantity < item.quantity
+            ) {
+              throw new BadRequestException(
+                `Insufficient inventory for "${li.productName}" at warehouse #${li.warehouseId}`,
+              );
+            }
+
+            const decRes = await tx.productInventory.updateMany({
+              where: {
+                id: invRow.id,
+                isActive: true,
+                quantity: { gte: invRow.reservedQuantity + item.quantity },
+              },
+              data: { quantity: { decrement: item.quantity } },
+            });
+            if (decRes.count === 0) {
+              throw new BadRequestException(
+                `Insufficient inventory for "${li.productName}" (concurrent checkout prevented)`,
+              );
+            }
+          }
+
+          // Keep legacy variant/product stock synchronized atomically
+          if (item.variantId) {
+            const vRes = await tx.ecomProductVariant.updateMany({
+              where: { id: item.variantId, stock: { gte: item.quantity } },
+              data: { stock: { decrement: item.quantity } },
+            });
+            if (vRes.count === 0 && li.warehouseId === null) {
+              throw new BadRequestException(
+                `Insufficient stock for variant #${item.variantId} (concurrent checkout prevented)`,
+              );
+            }
+          } else {
+            const pRes = await tx.ecomProduct.updateMany({
+              where: { id: item.productId, stock: { gte: item.quantity } },
+              data: { stock: { decrement: item.quantity } },
+            });
+            if (pRes.count === 0 && li.warehouseId === null) {
+              throw new BadRequestException(
+                `Insufficient stock for product #${item.productId} (concurrent checkout prevented)`,
+              );
+            }
+          }
+        }
+      }
+
+      const parentOrder = await tx.ecomOrder.create({
+        data: {
+          userId,
+          totalAmount: Number(grandTotal.toFixed(2)),
+          currency: orderCurrency,
+          subtotalDecimal: grandSubtotal.toDecimalPlaces(2),
+          shippingTotalDecimal: grandShipping.toDecimalPlaces(2),
+          customsDutyTotalDecimal: grandCustoms.toDecimalPlaces(2),
+          grandTotalDecimal: grandTotal,
+          deliveryEligibilitySnapshot: JSON.stringify(eligibilitySnapshot),
+          notes: notesPayload,
+          shippingName: dto.shippingName,
+          shippingPhone: dto.shippingPhone,
+          shippingAddress: dto.shippingAddress,
+          shippingAddressLine2: dto.shippingAddressLine2,
+          shippingCity: dto.shippingCity,
+          shippingRegionCode: dto.shippingRegionCode,
+          shippingCountryCode: destination.countryCode,
+          shippingZipcode: dto.shippingZipcode,
+        },
+      });
+
+      for (const voPlan of preparedVendorOrders) {
+        const { grp, quote, totalAmount, estimatedDelivery } = voPlan;
+        const orderReference = `ORD-${parentOrder.id}-V${grp.vendorId}-${grp.warehouseId ?? 0}`;
+
+        const vendorOrder = await tx.vendorOrder.create({
+          data: {
+            orderReference,
+            parentOrderId: parentOrder.id,
+            vendorId: grp.vendorId,
+            warehouseId: grp.warehouseId,
+            shippingMethodId: quote.shippingMethodId,
+            status: EcomOrderStatus.PENDING,
+            currency: grp.currency,
+            itemsSubtotal: grp.itemsSubtotal.toDecimalPlaces(2),
+            shippingAmount: new Prisma.Decimal(quote.shippingAmount),
+            customsDutyAmount: new Prisma.Decimal(quote.customsDutyAmount),
+            totalAmount,
+            shippingMethodName: quote.name,
+            estimatedDelivery,
+          },
+        });
+
+        await tx.ecomOrderItem.createMany({
+          data: grp.lineItems.map((li: any) => ({
+            orderId: parentOrder.id,
+            vendorOrderId: vendorOrder.id,
+            vendorId: li.vendorId,
+            warehouseId: li.warehouseId,
+            productId: li.cartItem.productId,
+            variantId: li.cartItem.variantId ?? null,
+            productName: li.productName,
+            variantName: li.variantName,
+            unitPrice: Number(li.unitPriceDecimal.toFixed(2)),
+            unitPriceDecimal: li.unitPriceDecimal,
+            lineTotalDecimal: li.lineTotalDecimal,
+            currency: li.currency,
+            quantity: li.cartItem.quantity,
+          })),
+        });
+      }
+
+      const cart = await tx.ecomCart.findUnique({ where: { userId } });
+      if (cart) {
+        await tx.ecomCartItem.deleteMany({ where: { cartId: cart.id } });
+      }
+
+      return tx.ecomOrder.findUniqueOrThrow({
+        where: { id: parentOrder.id },
+        include: ORDER_INCLUDE,
+      });
+    });
+
     this.notifyVendorsOfNewOrder(order).catch((err) => {
       this.logger.error("Failed to notify vendors of new order:", err);
     });
@@ -453,7 +885,7 @@ export class EcomOrdersService {
     });
     const updatedNotes = this.serializeOrderNotes(customerNotes, tracking);
 
-    // Restore stock
+    // Restore stock & cancel child vendor sub-orders
     await this.prisma.$transaction(async (tx) => {
       await tx.ecomOrder.update({
         where: { id: orderId },
@@ -463,7 +895,25 @@ export class EcomOrdersService {
         },
       });
 
+      if ((tx as any).vendorOrder?.updateMany) {
+        await tx.vendorOrder.updateMany({
+          where: { parentOrderId: orderId },
+          data: { status: EcomOrderStatus.CANCELLED },
+        });
+      }
+
       for (const item of order.items) {
+        if ((item as any).warehouseId && (tx as any).productInventory?.updateMany) {
+          await tx.productInventory.updateMany({
+            where: {
+              warehouseId: (item as any).warehouseId,
+              productId: item.productId,
+              variantKey: item.variantId ?? 0,
+            },
+            data: { quantity: { increment: item.quantity } },
+          });
+        }
+
         if (item.variantId) {
           await tx.ecomProductVariant.update({
             where: { id: item.variantId },
