@@ -9,9 +9,13 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
 } from "class-validator";
 import { EcomOrderStatus } from "@prisma/client";
+
+const trimOptionalString = ({ value }: { value: unknown }) =>
+  typeof value === "string" ? value.trim() || undefined : value;
 
 export type VendorAnalyticsPeriod = "7d" | "30d" | "90d" | "all";
 export type VendorAnalyticsGroupBy = "day" | "week" | "month";
@@ -55,12 +59,15 @@ export class VendorAnalyticsDateRangeDto {
 }
 
 export class VendorProductAnalyticsQueryDto extends VendorAnalyticsDateRangeDto {
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    description: "Filter by category name",
+    example: "Breast Pumps",
+  })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  categoryId?: number;
+  @Transform(trimOptionalString)
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiPropertyOptional({ description: "Search by product name or SKU/tags" })
   @IsOptional()
@@ -137,12 +144,15 @@ export class VendorSalesReportQueryDto extends VendorAnalyticsDateRangeDto {
   @IsIn(["day", "week", "month"])
   groupBy?: VendorAnalyticsGroupBy = "day";
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    description: "Filter by category name",
+    example: "Breast Pumps",
+  })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  categoryId?: number;
+  @Transform(trimOptionalString)
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiPropertyOptional({
     enum: EcomOrderStatus,

@@ -93,6 +93,15 @@ function normalizeCountryName(country: string | null | undefined): string | null
   return c.toUpperCase();
 }
 
+function extractProductCategory(category: unknown): string | null {
+  if (typeof category === "string") return category.trim() || null;
+  if (category && typeof category === "object" && "name" in category) {
+    const name = (category as { name?: unknown }).name;
+    return typeof name === "string" ? name.trim() || null : null;
+  }
+  return null;
+}
+
 function productMatchesMarketplaceCategory(
   productCategoryName: string | null | undefined,
   requestedCategory: MarketplaceCategory,
@@ -174,6 +183,8 @@ function mapVendorProductToListing(
       )
     : (product.stock ?? 0);
 
+  const categoryName = extractProductCategory(product.category);
+
   return {
     id: product.id,
     productId: product.id,
@@ -186,8 +197,8 @@ function mapVendorProductToListing(
     quantity: null,
     stock: availableStock,
     hasVariants: Boolean(product.hasVariants),
-    category: product.category?.name ?? MarketplaceCategory.OTHER,
-    ecomCategory: product.category ?? null,
+    category: categoryName ?? MarketplaceCategory.OTHER,
+    ecomCategory: categoryName,
     condition: MarketplaceCondition.NEW,
     zipcode: product.zipcode,
     placeName: options.placeName ?? product.zipcode,
@@ -506,12 +517,6 @@ export class MarketplaceService {
             },
           },
         },
-        category: {
-          select: {
-            id: true,
-            name: true,
-          },
-        },
         images: {
           where: { variantId: null },
           orderBy: { sortOrder: "asc" },
@@ -744,7 +749,7 @@ export class MarketplaceService {
           { name: { contains: search } },
           { description: { contains: search } },
           { tags: { contains: search } },
-          { category: { name: { contains: search } } },
+          { category: { contains: search } },
           { vendor: { storeName: { contains: search } } },
         ],
       }),
@@ -791,7 +796,6 @@ export class MarketplaceService {
                     },
                   },
                 },
-                category: { select: { id: true, name: true } },
                 images: {
                   where: { variantId: null },
                   orderBy: { sortOrder: "asc" },
@@ -816,7 +820,10 @@ export class MarketplaceService {
       (product) => {
         if (
           category &&
-          !productMatchesMarketplaceCategory(product.category?.name, category)
+          !productMatchesMarketplaceCategory(
+            extractProductCategory(product.category),
+            category,
+          )
         ) {
           return false;
         }

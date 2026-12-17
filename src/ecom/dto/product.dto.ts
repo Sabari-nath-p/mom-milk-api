@@ -8,40 +8,14 @@ import {
   IsArray,
   Min,
   Max,
+  MaxLength,
   IsPositive,
   ValidateNested,
 } from "class-validator";
 import { Type, Transform } from "class-transformer";
 
-// ─── Category ────────────────────────────────────────────────────────────────
-
-export class CreateCategoryDto {
-  @ApiProperty({ example: "Baby Clothing" })
-  @IsString()
-  name: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  imageUrl?: string;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsInt()
-  sortOrder?: number;
-}
-
-export class UpdateCategoryDto extends PartialType(CreateCategoryDto) {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  isActive?: boolean;
-}
+const trimOptionalString = ({ value }: { value: unknown }) =>
+  typeof value === "string" ? value.trim() || undefined : value;
 
 // ─── Product Image ────────────────────────────────────────────────────────────
 
@@ -146,11 +120,18 @@ export class UpdateVariantDto extends PartialType(CreateVariantDto) {
 // ─── Product ─────────────────────────────────────────────────────────────────
 
 export class CreateProductDto {
-  @ApiPropertyOptional({ description: "Category ID (optional)" })
+  @ApiPropertyOptional({
+    description: "Category name (optional free-text label)",
+    example: "Breast Pumps",
+    maxLength: 191,
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @Transform(({ value }) =>
+    typeof value === "string" ? value.trim() : value,
+  )
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiProperty({ example: "Organic Baby Onesie" })
   @IsString()
@@ -218,11 +199,15 @@ export class ProductQueryDto {
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    description: "Filter by category name",
+    example: "Breast Pumps",
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @Transform(trimOptionalString)
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiPropertyOptional({ description: "Filter by vendor ID" })
   @IsOptional()
@@ -279,11 +264,15 @@ export class VendorProductQueryDto {
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    description: "Filter by category name",
+    example: "Breast Pumps",
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @Transform(trimOptionalString)
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiPropertyOptional({ description: "Filter by active status" })
   @IsOptional()

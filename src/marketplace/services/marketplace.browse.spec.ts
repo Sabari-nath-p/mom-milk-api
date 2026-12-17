@@ -46,7 +46,7 @@ describe("MarketplaceService & MarketplaceController (Unified P2P + Vendor Ecom)
   const sampleVendorProduct = {
     id: 1,
     vendorId: 7,
-    categoryId: 3,
+    category: "Breast Pumps",
     name: "Hospital Grade Breast Pump",
     description: "Dual electric breast pump",
     basePrice: 4499,
@@ -70,7 +70,6 @@ describe("MarketplaceService & MarketplaceController (Unified P2P + Vendor Ecom)
       isActive: true,
       user: { id: 70, name: "MomCare India", lastWsConnectedAt: null },
     },
-    category: { id: 3, name: "Breast Pumps" },
     images: [{ id: 10, productId: 1, variantId: null, url: "https://cdn.example.com/pump.jpg", altText: "Pump", isPrimary: true, sortOrder: 0 }],
     variants: [{ id: 21, productId: 1, name: "24mm", price: 4499, stock: 5, isActive: true, images: [] }],
     reviews: [],
@@ -154,6 +153,8 @@ describe("MarketplaceService & MarketplaceController (Unified P2P + Vendor Ecom)
     expect(res.data[0].currency).toEqual({ symbol: "₹", code: "INR" });
     expect(res.data[1].isFromVendor).toBe(true);
     expect(res.data[1].title).toBe("Hospital Grade Breast Pump");
+    expect(res.data[1].category).toBe("Breast Pumps");
+    expect(res.data[1].ecomCategory).toBe("Breast Pumps");
     expect(res.data[1].currency).toEqual({ symbol: "₹", code: "INR" });
     expect(res.pagination.totalItems).toBe(2);
   });
@@ -173,7 +174,7 @@ describe("MarketplaceService & MarketplaceController (Unified P2P + Vendor Ecom)
     expect(p2pOnly.data[0].isFromVendor).toBe(false);
   });
 
-  it("matches vendor EcomCategory names under MarketplaceCategory filters and skips non-NEW condition filters", async () => {
+  it("matches vendor category strings under MarketplaceCategory filters and skips non-NEW condition filters", async () => {
     prisma.ecomProduct.findMany.mockResolvedValue([sampleVendorProduct]);
     prisma.ecomProduct.count.mockResolvedValue(1);
 

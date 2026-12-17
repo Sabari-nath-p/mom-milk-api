@@ -467,30 +467,13 @@ model Vendor {
   @@map("vendors")
 }
 
-/// Product category (admin-managed, flat list for simplicity)
-model EcomCategory {
-  id          Int      @id @default(autoincrement())
-  name        String   @unique
-  description String?
-  imageUrl    String?
-  isActive    Boolean  @default(true)
-  sortOrder   Int      @default(0)
-  products    EcomProduct[]
-
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@map("ecom_categories")
-}
-
 /// Base product — supports variant-less (hasVariants=false) and multi-variant products
 model EcomProduct {
   id            Int          @id @default(autoincrement())
   vendorId      Int
   vendor        Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
-  categoryId    Int?
-  category      EcomCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  category      String?
 
   name          String
   description   String?      @db.Text
@@ -518,7 +501,7 @@ model EcomProduct {
   updatedAt     DateTime     @updatedAt
 
   @@index([vendorId])
-  @@index([categoryId])
+  @@index([category])
   @@index([zipcode])
   @@index([isActive])
   @@map("ecom_products")

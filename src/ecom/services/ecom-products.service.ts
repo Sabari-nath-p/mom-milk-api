@@ -13,8 +13,6 @@ import {
   ProductQueryDto,
   CreateVariantDto,
   UpdateVariantDto,
-  CreateCategoryDto,
-  UpdateCategoryDto,
   VendorProductQueryDto,
   ProductImageDto,
   AddProductImageItemDto,
@@ -36,7 +34,6 @@ const PRODUCT_INCLUDE = {
       isVerified: true,
     },
   },
-  category: { select: { id: true, name: true } },
   images: {
     where: { variantId: null },
     orderBy: { sortOrder: "asc" as const },
@@ -58,29 +55,11 @@ export class EcomProductsService {
     @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
   ) {}
 
-  // ─── Categories (Admin) ───────────────────────────────────────────────────
-
-  async createCategory(dto: CreateCategoryDto) {
-    return this.prisma.ecomCategory.create({ data: dto });
-  }
-
-  async updateCategory(id: number, dto: UpdateCategoryDto) {
-    const cat = await this.prisma.ecomCategory.findUnique({ where: { id } });
-    if (!cat) throw new NotFoundException("Category not found");
-    return this.prisma.ecomCategory.update({ where: { id }, data: dto });
-  }
-
-  async deleteCategory(id: number) {
-    const cat = await this.prisma.ecomCategory.findUnique({ where: { id } });
-    if (!cat) throw new NotFoundException("Category not found");
-    return this.prisma.ecomCategory.delete({ where: { id } });
-  }
-
-  async listCategories() {
-    return this.prisma.ecomCategory.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-    });
+  private normalizeCategory(category?: string | null): string | null | undefined {
+    if (category === undefined) return undefined;
+    if (category === null) return null;
+    const trimmed = category.trim();
+    return trimmed ? trimmed : null;
   }
 
   // ─── Products ─────────────────────────────────────────────────────────────
@@ -94,7 +73,12 @@ export class EcomProductsService {
     if (!vendor.isActive)
       throw new ForbiddenException("Your vendor account is inactive");
 
-    const { images, variants, ...productData } = dto;
+    const { images, variants, category, ...restProductData } = dto;
+    const normalizedCategory = this.normalizeCategory(category);
+    const productData = {
+      ...restProductData,
+      ...(normalizedCategory !== undefined && { category: normalizedCategory }),
+    };
     const normalizedProductImages = this.normalizeImages(images);
 
     if (!dto.hasVariants || !variants || variants.length === 0) {
@@ -153,7 +137,12 @@ export class EcomProductsService {
   async update(userId: number, productId: number, dto: UpdateProductDto) {
     await this.vendorService.ensureVendorOwnsProduct(userId, productId);
 
-    const { images, variants, ...productData } = dto;
+    const { images, variants, category, ...restProductData } = dto;
+    const normalizedCategory = this.normalizeCategory(category);
+    const productData = {
+      ...restProductData,
+      ...(normalizedCategory !== undefined && { category: normalizedCategory }),
+    };
 
     return this.prisma.ecomProduct.update({
       where: { id: productId },
@@ -200,7 +189,7 @@ export class EcomProductsService {
   async findAll(query: ProductQueryDto) {
     const {
       search,
-      categoryId,
+      category,
       vendorId,
       zipcode,
       radiusKm = 50,
@@ -210,6 +199,8 @@ export class EcomProductsService {
       limit = 20,
     } = query;
     const skip = (page - 1) * limit;
+    const term = search?.trim();
+    const categoryTerm = category?.trim();
 
     // Build location filter
     let zipcodeFilter: string[] | undefined;
@@ -224,7 +215,7 @@ export class EcomProductsService {
 
     const where: any = {
       isActive: true,
-      ...(categoryId && { categoryId }),
+      ...(categoryTerm && { category: categoryTerm }),
       ...(vendorId && { vendorId }),
       ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
       ...(minPrice !== undefined || maxPrice !== undefined
@@ -235,11 +226,12 @@ export class EcomProductsService {
             },
           }
         : {}),
-      ...(search && {
+      ...(term && {
         OR: [
-          { name: { contains: search } },
-          { description: { contains: search } },
-          { tags: { contains: search } },
+          { name: { contains: term } },
+          { description: { contains: term } },
+          { tags: { contains: term } },
+          { category: { contains: term } },
         ],
       }),
     };
@@ -367,7 +359,7 @@ export class EcomProductsService {
 
     const {
       search,
-      categoryId,
+      category,
       isActive,
       minPrice,
       maxPrice,
@@ -375,10 +367,11 @@ export class EcomProductsService {
       limit = 20,
     } = query;
     const term = search?.trim();
+    const categoryTerm = category?.trim();
 
     const where: any = {
       vendorId: vendor.id,
-      ...(categoryId && { categoryId }),
+      ...(categoryTerm && { category: categoryTerm }),
       ...(isActive !== undefined && { isActive }),
       ...(minPrice !== undefined || maxPrice !== undefined
         ? {
@@ -393,7 +386,7 @@ export class EcomProductsService {
           { name: { contains: term } },
           { description: { contains: term } },
           { tags: { contains: term } },
-          { category: { name: { contains: term } } },
+          { category: { contains: term } },
         ],
       }),
     };
