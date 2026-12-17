@@ -29,6 +29,7 @@
         "prisma:migrate:reset": "prisma migrate reset",
         "prisma:studio": "prisma studio",
         "prisma:seed": "ts-node prisma/seed.ts",
+        "prisma:seed:indian-vendor": "ts-node prisma/seed-indian-vendor.ts",
         "docker:build": "docker compose build",
         "docker:up": "docker compose up -d",
         "docker:down": "docker compose down",

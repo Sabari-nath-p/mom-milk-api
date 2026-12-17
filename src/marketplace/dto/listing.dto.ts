@@ -177,24 +177,41 @@ export class UpdateListingStatusDto {
 
 // ─── Query ────────────────────────────────────────────────────────────────────
 
+const emptyToUndefined = ({ value }: { value: unknown }) =>
+  value === "" || value === null ? undefined : value;
+
+const optionalBoolTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  if (value === true || value === "true" || value === "1") return true;
+  if (value === false || value === "false" || value === "0") return false;
+  return value;
+};
+
 export class ListingQueryDto {
   @ApiPropertyOptional({ description: "Keyword search (title/description)" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ enum: MarketplaceCategory })
+  @ApiPropertyOptional({
+    description: "Filter by category (MarketplaceCategory enum value or category string)",
+    example: "FEEDING",
+  })
   @IsOptional()
-  @IsEnum(MarketplaceCategory)
-  category?: MarketplaceCategory;
+  @Transform(emptyToUndefined)
+  @IsString()
+  category?: string;
 
   @ApiPropertyOptional({ enum: MarketplaceCondition })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsEnum(MarketplaceCondition)
   condition?: MarketplaceCondition;
 
   @ApiPropertyOptional({ description: "Center zipcode for geo-filtering" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   zipcode?: string;
 
@@ -202,29 +219,28 @@ export class ListingQueryDto {
     description: "Radius in km (used with zipcode for filtering). Omit to return all listings.",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsNumber()
   @Type(() => Number)
   radiusKm?: number;
 
   @ApiPropertyOptional({ description: "Minimum price" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsNumber()
   @Type(() => Number)
   minPrice?: number;
 
   @ApiPropertyOptional({ description: "Maximum price" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsNumber()
   @Type(() => Number)
   maxPrice?: number;
 
   @ApiPropertyOptional({ description: "Filter by featured listings" })
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === "true") return true;
-    if (value === "false") return false;
-    return value;
-  })
+  @Transform(optionalBoolTransform)
   @IsBoolean()
   isFeatured?: boolean;
 
@@ -232,30 +248,29 @@ export class ListingQueryDto {
     description: "Filter by whether listing is from a vendor store (true = vendor products only, false = P2P listings only)",
   })
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === "true") return true;
-    if (value === "false") return false;
-    return value;
-  })
+  @Transform(optionalBoolTransform)
   @IsBoolean()
   isFromVendor?: boolean;
 
   @ApiPropertyOptional({
-    example: "US",
-    description: "Optional ISO 3166-1 alpha-2 country filter for market pricing and availability",
+    example: "IN",
+    description: "Optional ISO 3166-1 alpha-2 country code or name filter for market pricing and availability",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   country?: string;
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsInt()
   @Type(() => Number)
   page?: number;
 
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsInt()
   @Type(() => Number)
   limit?: number;
@@ -267,6 +282,7 @@ export class ListingQueryDto {
     default: "newest",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   sortBy?: "newest" | "price_asc" | "price_desc" | "distance_asc";
 }

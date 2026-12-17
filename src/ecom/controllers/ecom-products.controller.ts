@@ -29,8 +29,6 @@ import {
   ProductQueryDto,
   CreateVariantDto,
   UpdateVariantDto,
-  CreateCategoryDto,
-  UpdateCategoryDto,
   AddProductImagesDto,
   AddVariantImagesDto,
   UpsertProductMarketsDto,
@@ -48,43 +46,6 @@ export class EcomProductsController {
     private readonly productsService: EcomProductsService,
     private readonly productMarketService: ProductMarketService,
   ) {}
-
-  // ─── Categories (Public read, Admin write) ────────────────────────────────
-
-  @Get("categories")
-  @ApiOperation({ summary: "List all active product categories" })
-  listCategories() {
-    return this.productsService.listCategories();
-  }
-
-  @UseGuards(JwtAuthGuard, AdminGuard)
-  @ApiBearerAuth()
-  @Post("admin/categories")
-  @ApiOperation({ summary: "[Admin] Create product category" })
-  createCategory(@Body() dto: CreateCategoryDto) {
-    return this.productsService.createCategory(dto);
-  }
-
-  @UseGuards(JwtAuthGuard, AdminGuard)
-  @ApiBearerAuth()
-  @Patch("admin/categories/:id")
-  @ApiOperation({ summary: "[Admin] Update product category" })
-  @ApiParam({ name: "id", type: Number })
-  updateCategory(
-    @Param("id", ParseIntPipe) id: number,
-    @Body() dto: UpdateCategoryDto,
-  ) {
-    return this.productsService.updateCategory(id, dto);
-  }
-
-  @UseGuards(JwtAuthGuard, AdminGuard)
-  @ApiBearerAuth()
-  @Delete("admin/categories/:id")
-  @ApiOperation({ summary: "[Admin] Delete product category" })
-  @ApiParam({ name: "id", type: Number })
-  deleteCategory(@Param("id", ParseIntPipe) id: number) {
-    return this.productsService.deleteCategory(id);
-  }
 
   // ─── Products (Public read) ───────────────────────────────────────────────
 

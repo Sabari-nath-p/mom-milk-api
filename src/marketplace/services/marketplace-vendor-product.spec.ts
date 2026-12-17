@@ -1,6 +1,7 @@
-import { NotFoundException } from "@nestjs/common";
+import { NotFoundException, ValidationPipe } from "@nestjs/common";
 import { MarketplaceService } from "./marketplace.service";
 import { MarketplaceController } from "../controllers/marketplace.controller";
+import { ListingQueryDto } from "../dto/listing.dto";
 
 const flushPromises = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -152,13 +153,31 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
     prisma = {
       ecomProduct: {
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
         update: jest.fn().mockResolvedValue({}),
       },
       marketplaceListing: {
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      zipCode: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            zipcode: "600001",
+            latitude: 13.0827,
+            longitude: 80.2707,
+            country: "India",
+            countryCode: "IN",
+            placeName: "Chennai, TN",
+          },
+        ]),
       },
       country: {
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
       },
     };
 
@@ -357,5 +376,83 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
     const listingAsP2P = await controller.getOne(42, "600002");
     expect(listingAsP2P.isFromVendor).toBe(false);
     expect(listingAsP2P.title).toBe("Used Crib");
+  });
+
+  it("browse includes Indian vendor products with India country normalization, unseeded countries fallback, and custom category filtering", async () => {
+    const singleCountryIndianProduct = {
+      ...baseVendorProduct,
+      id: 77,
+      name: "Organic Baby Lotion IN",
+      category: "Diapers & Care",
+      basePrice: 499,
+      stock: 10,
+      hasVariants: false,
+      variants: [],
+      markets: [],
+    };
+    const usOnlyProduct = {
+      ...baseVendorProduct,
+      id: 88,
+      name: "US Stroller",
+      originCountryCode: "US",
+      vendor: {
+        ...baseVendorProduct.vendor,
+        primaryCountryCode: "US",
+        markets: [{ id: 9, countryCode: "US", isActive: true }],
+      },
+      markets: [
+        {
+          id: 90,
+          countryCode: "US",
+          price: "199.00",
+          currency: "USD",
+          isActive: true,
+          isAvailable: true,
+          approvalStatus: "APPROVED",
+        },
+      ],
+    };
+
+    prisma.ecomProduct.findMany.mockResolvedValue([
+      baseVendorProduct,
+      singleCountryIndianProduct,
+      usOnlyProduct,
+    ]);
+    prisma.ecomProduct.count.mockResolvedValue(3);
+
+    // Countries table empty -> fallback still returns Indian products cleanly
+    const resUnseeded = await service.browse({ country: "India" } as any);
+    expect(resUnseeded.data.map((item) => item.id)).toEqual([42, 77]);
+    expect(resUnseeded.data[0].currency).toEqual({ symbol: "₹", code: "INR" });
+    expect(resUnseeded.data.every((item) => item.isFromVendor === true)).toBe(true);
+
+    // Category filter matches custom vendor category string directly
+    const customCatRes = await service.browse({
+      category: "Diapers & Care",
+    } as any);
+    expect(customCatRes.data.map((item) => item.id)).toEqual([77]);
+
+    // ListingQueryDto handles empty filter query strings without throwing 400
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      skipMissingProperties: true,
+    });
+    const parsedQuery = await pipe.transform(
+      {
+        search: "",
+        category: "",
+        condition: "",
+        country: "",
+        isFromVendor: "",
+        zipcode: "",
+        radiusKm: "",
+      },
+      { type: "query", metatype: ListingQueryDto },
+    );
+    expect(parsedQuery.category).toBeUndefined();
+    expect(parsedQuery.country).toBeUndefined();
+    expect(parsedQuery.isFromVendor).toBeUndefined();
   });
 });

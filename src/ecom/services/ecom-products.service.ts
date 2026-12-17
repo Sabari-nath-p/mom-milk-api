@@ -14,8 +14,6 @@ import {
   ProductQueryDto,
   CreateVariantDto,
   UpdateVariantDto,
-  CreateCategoryDto,
-  UpdateCategoryDto,
   VendorProductQueryDto,
   ProductImageDto,
   AddProductImageItemDto,
@@ -64,31 +62,6 @@ export class EcomProductsService {
     @Optional() private analyticsTracker?: EcomAnalyticsTrackerService,
     @Optional() private productMarketService?: ProductMarketService,
   ) {}
-
-  // ─── Categories (Admin) ───────────────────────────────────────────────────
-
-  async createCategory(dto: CreateCategoryDto) {
-    return this.prisma.ecomCategory.create({ data: dto });
-  }
-
-  async updateCategory(id: number, dto: UpdateCategoryDto) {
-    const cat = await this.prisma.ecomCategory.findUnique({ where: { id } });
-    if (!cat) throw new NotFoundException("Category not found");
-    return this.prisma.ecomCategory.update({ where: { id }, data: dto });
-  }
-
-  async deleteCategory(id: number) {
-    const cat = await this.prisma.ecomCategory.findUnique({ where: { id } });
-    if (!cat) throw new NotFoundException("Category not found");
-    return this.prisma.ecomCategory.delete({ where: { id } });
-  }
-
-  async listCategories() {
-    return this.prisma.ecomCategory.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-    });
-  }
 
   // ─── Products ─────────────────────────────────────────────────────────────
 

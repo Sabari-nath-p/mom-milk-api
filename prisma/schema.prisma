@@ -591,21 +591,6 @@ model VendorMarket {
   @@map("vendor_markets")
 }
 
-/// Product category (admin-managed, flat list for simplicity)
-model EcomCategory {
-  id          Int      @id @default(autoincrement())
-  name        String   @unique
-  description String?
-  imageUrl    String?
-  isActive    Boolean  @default(true)
-  sortOrder   Int      @default(0)
-
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@map("ecom_categories")
-}
-
 /// Base product — supports variant-less (hasVariants=false) and multi-variant products
 model EcomProduct {
   id            Int          @id @default(autoincrement())

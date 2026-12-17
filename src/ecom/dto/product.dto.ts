@@ -20,36 +20,6 @@ import {
 
 export * from "./product-market.dto";
 
-// ─── Category ────────────────────────────────────────────────────────────────
-
-export class CreateCategoryDto {
-  @ApiProperty({ example: "Baby Clothing" })
-  @IsString()
-  name: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  description?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  imageUrl?: string;
-
-  @ApiPropertyOptional({ default: 0 })
-  @IsOptional()
-  @IsInt()
-  sortOrder?: number;
-}
-
-export class UpdateCategoryDto extends PartialType(CreateCategoryDto) {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsBoolean()
-  isActive?: boolean;
-}
-
 // ─── Product Image ────────────────────────────────────────────────────────────
 
 export class ProductImageDto {
@@ -253,11 +223,15 @@ export class UpdateProductDto extends PartialType(CreateProductDto) {
 
 // ─── Query Filters ────────────────────────────────────────────────────────────
 
+const emptyToUndefined = ({ value }: { value: unknown }) =>
+  value === "" || value === null ? undefined : value;
+
 export class ProductQueryDto {
   @ApiPropertyOptional({
     description: "Search by name, description, tags, brand, or category",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   search?: string;
 
@@ -266,22 +240,26 @@ export class ProductQueryDto {
     description: "Filter by product category",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   category?: string;
 
   @ApiPropertyOptional({ description: "Filter by vendor ID" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsInt()
   @Type(() => Number)
   vendorId?: number;
 
   @ApiPropertyOptional({ description: "Center zipcode for geo-filtering" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   zipcode?: string;
 
   @ApiPropertyOptional({ example: "US", description: "Selected ISO 3166-1 alpha-2 country code" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   @Length(2, 2)
   country?: string;

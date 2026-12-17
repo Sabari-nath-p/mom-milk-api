@@ -107,29 +107,40 @@ function resolveEcomProductCategory(rawCategory: any): string | null {
 
 function productMatchesMarketplaceCategory(
   productCategoryName: string | null | undefined,
-  requestedCategory: MarketplaceCategory,
+  requestedCategory: string,
 ): boolean {
   const normName = (productCategoryName ?? "")
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, " ")
     .trim();
+  const normReq = requestedCategory
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
 
-  if (requestedCategory === MarketplaceCategory.OTHER) {
+  if (!normReq) return true;
+  if (normReq === MarketplaceCategory.OTHER) {
     return !normName || normName.includes("OTHER");
   }
   if (!normName) return false;
 
-  const exactPhrase = requestedCategory.replace(/_/g, " ");
-  if (normName === exactPhrase || normName.includes(exactPhrase)) return true;
+  if (
+    normName === normReq ||
+    normName.includes(normReq) ||
+    normReq.includes(normName)
+  ) {
+    return true;
+  }
 
+  const enumKey = requestedCategory.trim().toUpperCase() as MarketplaceCategory;
   const keywordMap: Record<MarketplaceCategory, string[]> = {
     CRADLES: ["CRADLE", "CRIB", "BASSINET"],
-    TOYS: ["TOY", "PLAY"],
-    CLOTHING: ["CLOTH", "APPAREL", "ONESIE", "WEAR"],
+    TOYS: ["TOY", "PLAY", "RATTLE"],
+    CLOTHING: ["CLOTH", "APPAREL", "ONESIE", "WEAR", "SWADDLE", "ROMPER"],
     STROLLERS: ["STROLLER", "PRAM", "BUGGY"],
     CAR_SEATS: ["CAR SEAT", "CARSEAT", "BOOSTER"],
     FEEDING: ["FEED", "BOTTLE", "PUMP", "UTENSIL", "BIB"],
-    BATH: ["BATH", "TOWEL", "SOAP"],
+    BATH: ["BATH", "TOWEL", "SOAP", "WASH"],
     SAFETY: ["SAFETY", "MONITOR", "GATE", "LOCK"],
     BOOKS: ["BOOK"],
     EDUCATIONAL: ["EDUCAT", "LEARN"],
@@ -139,9 +150,7 @@ function productMatchesMarketplaceCategory(
     OTHER: ["OTHER"],
   };
 
-  return (keywordMap[requestedCategory] ?? []).some((kw) =>
-    normName.includes(kw),
-  );
+  return (keywordMap[enumKey] ?? []).some((kw) => normName.includes(kw));
 }
 
 /** Attach poster meta (lastWsConnectedAt, totalListingsCount), isFromVendor, distance, and currency. */
@@ -877,7 +886,11 @@ export class MarketplaceService {
       skip,
     } = this.normalizePagination(page, limit);
 
-    const countryCode = country?.trim().toUpperCase() || undefined;
+    const rawCountry = country?.trim() || undefined;
+    let countryCode = rawCountry
+      ? (resolveCountryCodeFromZipData({ country: rawCountry }) ??
+        rawCountry.toUpperCase())
+      : undefined;
     let countryRecord: {
       code: string;
       currencyCode: string;
@@ -894,8 +907,29 @@ export class MarketplaceService {
           isActive: true,
         },
       });
-      if (!countryRecord || !countryRecord.isActive) {
-        return this.emptyPage(safePage, safeLimit);
+      if (!countryRecord && (this.prisma as any).country?.findFirst) {
+        countryRecord = await this.prisma.country.findFirst({
+          where: { name: rawCountry },
+          select: {
+            code: true,
+            currencyCode: true,
+            currencySymbol: true,
+            isActive: true,
+          },
+        });
+      }
+      if (countryRecord) {
+        countryCode = countryRecord.code.trim().toUpperCase();
+        if (!countryRecord.isActive) {
+          return this.emptyPage(safePage, safeLimit);
+        }
+      } else {
+        const hasCountries = (this.prisma as any).country?.count
+          ? (await this.prisma.country.count()) > 0
+          : true;
+        if (hasCountries) {
+          return this.emptyPage(safePage, safeLimit);
+        }
       }
     }
 
@@ -936,7 +970,15 @@ export class MarketplaceService {
     }
 
     const isDistanceSort = sortBy === "distance_asc";
-    const includeP2P = isFromVendor !== true;
+    const trimmedCategory = category?.trim() || undefined;
+    const matchedEnumCategory = trimmedCategory
+      ? (Object.values(MarketplaceCategory).find(
+          (val) => val.toUpperCase() === trimmedCategory.toUpperCase(),
+        ) as MarketplaceCategory | undefined)
+      : undefined;
+
+    const includeP2P =
+      isFromVendor !== true && (!trimmedCategory || Boolean(matchedEnumCategory));
     const includeVendorProducts =
       isFromVendor !== false &&
       isFeatured !== true &&
@@ -944,7 +986,7 @@ export class MarketplaceService {
 
     const p2pWhere: any = {
       status: MarketplaceListingStatus.ACTIVE,
-      ...(category && { category }),
+      ...(matchedEnumCategory && { category: matchedEnumCategory }),
       ...(condition && { condition }),
       ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
       ...(isFeatured !== undefined && { isFeatured }),
@@ -964,6 +1006,14 @@ export class MarketplaceService {
       }),
     };
 
+    const priceRangeFilter =
+      minPrice !== undefined || maxPrice !== undefined
+        ? {
+            ...(minPrice !== undefined && { gte: minPrice }),
+            ...(maxPrice !== undefined && { lte: maxPrice }),
+          }
+        : undefined;
+
     const vendorWhere: any = {
       isActive: true,
       approvalStatus: ProductApprovalStatus.APPROVED,
@@ -974,35 +1024,32 @@ export class MarketplaceService {
       ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
       ...(countryCode
         ? {
-            markets: {
-              some: {
-                countryCode,
-                isActive: true,
-                isAvailable: true,
-                approvalStatus: ProductApprovalStatus.APPROVED,
-                ...(minPrice !== undefined || maxPrice !== undefined
-                  ? {
-                      price: {
-                        ...(minPrice !== undefined && { gte: minPrice }),
-                        ...(maxPrice !== undefined && { lte: maxPrice }),
-                      },
-                    }
-                  : {}),
+            OR: [
+              {
+                markets: {
+                  some: {
+                    countryCode,
+                    isActive: true,
+                    isAvailable: true,
+                    approvalStatus: ProductApprovalStatus.APPROVED,
+                    ...(priceRangeFilter && { price: priceRangeFilter }),
+                  },
+                },
               },
-            },
+              {
+                markets: { none: {} },
+                ...(priceRangeFilter && { basePrice: priceRangeFilter }),
+              },
+            ],
           }
-        : minPrice !== undefined || maxPrice !== undefined
-          ? {
-              basePrice: {
-                ...(minPrice !== undefined && { gte: minPrice }),
-                ...(maxPrice !== undefined && { lte: maxPrice }),
-              },
-            }
+        : priceRangeFilter
+          ? { basePrice: priceRangeFilter }
           : {}),
       ...(search && {
         OR: [
           { name: { contains: search } },
           { description: { contains: search } },
+          { category: { contains: search } },
           { tags: { contains: search } },
           { brand: { contains: search } },
           { vendor: { storeName: { contains: search } } },
@@ -1012,7 +1059,7 @@ export class MarketplaceService {
 
     const needsInMemoryFiltering =
       Boolean(isDistanceSort && queryCoords) ||
-      Boolean(category && includeVendorProducts) ||
+      Boolean(trimmedCategory && includeVendorProducts) ||
       Boolean(countryCode);
     const mergedTopK = skip + safeLimit;
 
@@ -1076,10 +1123,10 @@ export class MarketplaceService {
     const applicableVendorProducts = (vendorProducts as any[]).filter(
       (product) => {
         if (
-          category &&
+          trimmedCategory &&
           !productMatchesMarketplaceCategory(
             resolveEcomProductCategory(product.category),
-            category,
+            trimmedCategory,
           )
         ) {
           return false;
@@ -1150,6 +1197,28 @@ export class MarketplaceService {
       }
     }
 
+    const filteredVendorProducts = countryCode
+      ? applicableVendorProducts.filter((product) => {
+          const hasProductMarkets = (product.markets ?? []).length > 0;
+          if (hasProductMarkets) {
+            return (product.markets ?? []).some(
+              (m: any) =>
+                m.countryCode?.toUpperCase() === countryCode &&
+                m.isActive &&
+                m.isAvailable &&
+                (!m.approvalStatus ||
+                  String(m.approvalStatus) === "APPROVED"),
+            );
+          }
+          const zd = zipDataMap.get(product.zipcode ?? "");
+          const fallbackCountry =
+            product.originCountryCode?.trim().toUpperCase() ||
+            product.vendor?.primaryCountryCode?.trim().toUpperCase() ||
+            resolveCountryCodeFromZipData(zd);
+          return fallbackCountry === countryCode;
+        })
+      : applicableVendorProducts;
+
     const filteredP2PListings = countryCode
       ? p2pListings.filter((l) => {
           const zd = zipDataMap.get(l.zipcode ?? "");
@@ -1178,7 +1247,7 @@ export class MarketplaceService {
       return enrichListing(listing, distanceKm, currency);
     });
 
-    const enrichedVendors = applicableVendorProducts.map((product) => {
+    const enrichedVendors = filteredVendorProducts.map((product) => {
       const distanceKm = computeDist(product.zipcode);
       const zipData = zipDataMap.get(product.zipcode ?? "");
       const market = countryCode
