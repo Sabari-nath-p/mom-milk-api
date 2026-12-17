@@ -934,9 +934,11 @@ export class MarketplaceService {
     }
 
     // ── Geo setup ──────────────────────────────────────────────────────────────
-    // zipcodeFilter: only set when zipcode + radiusKm are both provided
+    // zipcodeFilter: applies to local P2P listings when zipcode + radiusKm are provided;
+    // e-commerce vendor stores fulfill across their market country as well as local zipcodes.
     let zipcodeFilter: string[] | undefined;
     let queryCoords: { lat: number; lon: number } | null = null;
+    let queryZipCountryCode: string | null = null;
 
     if (zipcode) {
       const qc = await this.geoService.getZipCodeCoordinates(zipcode, {
@@ -944,6 +946,7 @@ export class MarketplaceService {
       });
       if (qc) {
         queryCoords = { lat: qc.latitude, lon: qc.longitude };
+        queryZipCountryCode = resolveCountryCodeFromZipData(qc);
       }
 
       // Only apply radius filter when radiusKm is explicitly supplied
@@ -953,10 +956,10 @@ export class MarketplaceService {
           radiusKm,
         );
         zipcodeFilter = nearby.map((z) => z.zipcode);
-        if (zipcodeFilter.length === 0)
-          return this.emptyPage(safePage, safeLimit);
       }
     }
+
+    const effectiveCountryCode = countryCode ?? queryZipCountryCode ?? undefined;
 
     // ── DB-level sort (price / newest) ─────────────────────────────────────────
     let p2pOrderBy: any = { createdAt: "desc" };
@@ -977,8 +980,12 @@ export class MarketplaceService {
         ) as MarketplaceCategory | undefined)
       : undefined;
 
+    const p2pEmptyFromRadius =
+      zipcodeFilter !== undefined && zipcodeFilter.length === 0;
     const includeP2P =
-      isFromVendor !== true && (!trimmedCategory || Boolean(matchedEnumCategory));
+      isFromVendor !== true &&
+      !p2pEmptyFromRadius &&
+      (!trimmedCategory || Boolean(matchedEnumCategory));
     const includeVendorProducts =
       isFromVendor !== false &&
       isFeatured !== true &&
@@ -988,7 +995,8 @@ export class MarketplaceService {
       status: MarketplaceListingStatus.ACTIVE,
       ...(matchedEnumCategory && { category: matchedEnumCategory }),
       ...(condition && { condition }),
-      ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
+      ...(zipcodeFilter &&
+        zipcodeFilter.length > 0 && { zipcode: { in: zipcodeFilter } }),
       ...(isFeatured !== undefined && { isFeatured }),
       ...(minPrice !== undefined || maxPrice !== undefined
         ? {
@@ -1021,14 +1029,13 @@ export class MarketplaceService {
         isActive: true,
         approvalStatus: VendorApprovalStatus.APPROVED,
       },
-      ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
-      ...(countryCode
+      ...(effectiveCountryCode
         ? {
             OR: [
               {
                 markets: {
                   some: {
-                    countryCode,
+                    countryCode: effectiveCountryCode,
                     isActive: true,
                     isAvailable: true,
                     approvalStatus: ProductApprovalStatus.APPROVED,
@@ -1060,7 +1067,7 @@ export class MarketplaceService {
     const needsInMemoryFiltering =
       Boolean(isDistanceSort && queryCoords) ||
       Boolean(trimmedCategory && includeVendorProducts) ||
-      Boolean(countryCode);
+      Boolean(effectiveCountryCode);
     const mergedTopK = skip + safeLimit;
 
     const [p2pListings, p2pCount, vendorProducts, vendorCount] =
@@ -1197,13 +1204,30 @@ export class MarketplaceService {
       }
     }
 
-    const filteredVendorProducts = countryCode
+    const zipcodeSet =
+      zipcodeFilter && zipcodeFilter.length > 0 ? new Set(zipcodeFilter) : null;
+
+    const filteredVendorProducts = effectiveCountryCode
       ? applicableVendorProducts.filter((product) => {
+          if (zipcodeSet && product.zipcode && zipcodeSet.has(product.zipcode)) {
+            return true;
+          }
+          const vendorMarkets = product.vendor?.markets ?? [];
+          if (
+            vendorMarkets.length > 0 &&
+            !vendorMarkets.some(
+              (m: any) =>
+                m.countryCode?.toUpperCase() === effectiveCountryCode &&
+                m.isActive,
+            )
+          ) {
+            return false;
+          }
           const hasProductMarkets = (product.markets ?? []).length > 0;
           if (hasProductMarkets) {
             return (product.markets ?? []).some(
               (m: any) =>
-                m.countryCode?.toUpperCase() === countryCode &&
+                m.countryCode?.toUpperCase() === effectiveCountryCode &&
                 m.isActive &&
                 m.isAvailable &&
                 (!m.approvalStatus ||
@@ -1215,7 +1239,7 @@ export class MarketplaceService {
             product.originCountryCode?.trim().toUpperCase() ||
             product.vendor?.primaryCountryCode?.trim().toUpperCase() ||
             resolveCountryCodeFromZipData(zd);
-          return fallbackCountry === countryCode;
+          return fallbackCountry === effectiveCountryCode;
         })
       : applicableVendorProducts;
 
@@ -1247,13 +1271,14 @@ export class MarketplaceService {
       return enrichListing(listing, distanceKm, currency);
     });
 
+    const priceLookupCountry = effectiveCountryCode ?? countryCode;
     const enrichedVendors = filteredVendorProducts.map((product) => {
       const distanceKm = computeDist(product.zipcode);
       const zipData = zipDataMap.get(product.zipcode ?? "");
-      const market = countryCode
+      const market = priceLookupCountry
         ? (product.markets ?? []).find(
             (m: any) =>
-              m.countryCode?.toUpperCase() === countryCode &&
+              m.countryCode?.toUpperCase() === priceLookupCountry &&
               m.isActive &&
               m.isAvailable,
           )
@@ -1269,12 +1294,12 @@ export class MarketplaceService {
         : product.basePrice;
 
       const currency = market
-        ? countryRecord && countryRecord.code === countryCode
+        ? countryRecord && countryRecord.code === priceLookupCountry
           ? {
               symbol: countryRecord.currencySymbol,
               code: market.currency || countryRecord.currencyCode,
             }
-          : currencyFromCountry(countryCode)
+          : currencyFromCountry(priceLookupCountry)
         : currencyFromCountry(
             product.originCountryCode ??
               product.vendor?.primaryCountryCode ??
@@ -1291,20 +1316,41 @@ export class MarketplaceService {
       });
     });
 
-    const merged = [...enrichedP2P, ...enrichedVendors];
+    let merged: any[];
 
     if (isDistanceSort && queryCoords) {
-      merged.sort((a, b) => {
+      merged = [...enrichedP2P, ...enrichedVendors].sort((a, b) => {
         const da = a.distanceKm ?? Infinity;
         const db = b.distanceKm ?? Infinity;
         return da - db;
       });
     } else if (sortBy === "price_asc") {
-      merged.sort((a, b) => Number(a.price) - Number(b.price));
+      merged = [...enrichedP2P, ...enrichedVendors].sort(
+        (a, b) => Number(a.price) - Number(b.price),
+      );
     } else if (sortBy === "price_desc") {
-      merged.sort((a, b) => Number(b.price) - Number(a.price));
+      merged = [...enrichedP2P, ...enrichedVendors].sort(
+        (a, b) => Number(b.price) - Number(a.price),
+      );
+    } else if (enrichedP2P.length > 0 && enrichedVendors.length > 0) {
+      // Interleave newest P2P listings and vendor products deterministically so
+      // both sources appear together on unified marketplace pages without duplicates.
+      const sortedP2P = [...enrichedP2P].sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      );
+      const sortedVendors = [...enrichedVendors].sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      );
+      merged = [];
+      const maxLen = Math.max(sortedP2P.length, sortedVendors.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (i < sortedP2P.length) merged.push(sortedP2P[i]);
+        if (i < sortedVendors.length) merged.push(sortedVendors[i]);
+      }
     } else {
-      merged.sort(
+      merged = [...enrichedP2P, ...enrichedVendors].sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );

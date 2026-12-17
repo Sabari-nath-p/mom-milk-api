@@ -180,6 +180,12 @@ export class UpdateListingStatusDto {
 const emptyToUndefined = ({ value }: { value: unknown }) =>
   value === "" || value === null ? undefined : value;
 
+const optionalNumberTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? value : parsed;
+};
+
 const optionalBoolTransform = ({ value }: { value: unknown }) => {
   if (value === "" || value === null || value === undefined) return undefined;
   if (value === true || value === "true" || value === "1") return true;
@@ -219,23 +225,20 @@ export class ListingQueryDto {
     description: "Radius in km (used with zipcode for filtering). Omit to return all listings.",
   })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   radiusKm?: number;
 
   @ApiPropertyOptional({ description: "Minimum price" })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   minPrice?: number;
 
   @ApiPropertyOptional({ description: "Maximum price" })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   maxPrice?: number;
 
   @ApiPropertyOptional({ description: "Filter by featured listings" })
@@ -263,16 +266,14 @@ export class ListingQueryDto {
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsInt()
-  @Type(() => Number)
   page?: number;
 
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsInt()
-  @Type(() => Number)
   limit?: number;
 
   @ApiPropertyOptional({

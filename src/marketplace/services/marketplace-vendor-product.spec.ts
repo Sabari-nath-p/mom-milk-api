@@ -448,11 +448,90 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
         isFromVendor: "",
         zipcode: "",
         radiusKm: "",
+        minPrice: "",
+        maxPrice: "",
+        page: "",
+        limit: "",
       },
       { type: "query", metatype: ListingQueryDto },
     );
     expect(parsedQuery.category).toBeUndefined();
     expect(parsedQuery.country).toBeUndefined();
     expect(parsedQuery.isFromVendor).toBeUndefined();
+    expect(parsedQuery.radiusKm).toBeUndefined();
+    expect(parsedQuery.minPrice).toBeUndefined();
+    expect(parsedQuery.maxPrice).toBeUndefined();
+    expect(parsedQuery.page).toBeUndefined();
+    expect(parsedQuery.limit).toBeUndefined();
+
+    const parsedNumericQuery = await pipe.transform(
+      { radiusKm: "25", minPrice: "100", maxPrice: "5000", page: "2", limit: "10" },
+      { type: "query", metatype: ListingQueryDto },
+    );
+    expect(parsedNumericQuery.radiusKm).toBe(25);
+    expect(parsedNumericQuery.minPrice).toBe(100);
+    expect(parsedNumericQuery.maxPrice).toBe(5000);
+    expect(parsedNumericQuery.page).toBe(2);
+    expect(parsedNumericQuery.limit).toBe(10);
+  });
+
+  it("browse lists both marketplace P2P listings and ecom vendor products on page 1 and keeps country-wide vendor products under radius filter", async () => {
+    const p2pNewer = [1, 2, 3].map((idx) => ({
+      id: idx,
+      title: `P2P Item ${idx}`,
+      price: 500 + idx,
+      zipcode: "560001",
+      status: "ACTIVE",
+      category: "FEEDING",
+      condition: "GOOD",
+      materials: null,
+      colors: null,
+      boxContains: null,
+      user: { id: 10 + idx, name: `Seller ${idx}`, zipcode: "560001", lastWsConnectedAt: null },
+      images: [],
+      _count: { savedBy: 0 },
+      createdAt: new Date(`2026-12-17T10:0${idx}:00Z`),
+      updatedAt: new Date(`2026-12-17T10:0${idx}:00Z`),
+    }));
+
+    prisma.marketplaceListing.findMany.mockResolvedValue(p2pNewer);
+    prisma.marketplaceListing.count.mockResolvedValue(3);
+    prisma.ecomProduct.findMany.mockResolvedValue([baseVendorProduct]);
+    prisma.ecomProduct.count.mockResolvedValue(1);
+
+    const unified = await service.browse({ page: 1, limit: 2 } as any);
+    expect(unified.data).toHaveLength(2);
+    expect(unified.data.map((d) => d.isFromVendor)).toEqual([false, true]);
+    expect(unified.pagination.totalItems).toBe(4);
+
+    // Buyer in Bengaluru (560001) searching with radiusKm still receives pan-India vendor products from Chennai (600001)
+    geoService.getZipCodeCoordinates.mockResolvedValue({
+      latitude: 12.9716,
+      longitude: 77.5946,
+      placeName: "Bengaluru, KA",
+      country: "India",
+      countryCode: "IN",
+    });
+    geoService.findNearbyZipCodes = jest
+      .fn()
+      .mockResolvedValue([{ zipcode: "560001" }]);
+
+    const nearbyUnified = await service.browse({
+      zipcode: "560001",
+      radiusKm: 50,
+    } as any);
+    expect(nearbyUnified.data.some((d) => d.isFromVendor === false)).toBe(true);
+    expect(nearbyUnified.data.some((d) => d.isFromVendor === true && d.id === 42)).toBe(true);
+
+    // Unseeded buyer zipcode does not wipe out active vendor products
+    geoService.getZipCodeCoordinates.mockResolvedValue(null);
+    geoService.findNearbyZipCodes = jest.fn().mockResolvedValue([]);
+    prisma.marketplaceListing.findMany.mockResolvedValue([]);
+    const unseededZipBrowse = await service.browse({
+      zipcode: "682001",
+      radiusKm: 50,
+    } as any);
+    expect(unseededZipBrowse.data).toHaveLength(1);
+    expect(unseededZipBrowse.data[0].isFromVendor).toBe(true);
   });
 });

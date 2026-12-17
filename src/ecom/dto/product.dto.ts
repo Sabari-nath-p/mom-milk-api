@@ -226,6 +226,19 @@ export class UpdateProductDto extends PartialType(CreateProductDto) {
 const emptyToUndefined = ({ value }: { value: unknown }) =>
   value === "" || value === null ? undefined : value;
 
+const optionalNumberTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? value : parsed;
+};
+
+const optionalBoolTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  if (value === true || value === "true" || value === "1") return true;
+  if (value === false || value === "false" || value === "0") return false;
+  return value;
+};
+
 export class ProductQueryDto {
   @ApiPropertyOptional({
     description: "Search by name, description, tags, brand, or category",
@@ -246,9 +259,8 @@ export class ProductQueryDto {
 
   @ApiPropertyOptional({ description: "Filter by vendor ID" })
   @IsOptional()
-  @Transform(emptyToUndefined)
+  @Transform(optionalNumberTransform)
   @IsInt()
-  @Type(() => Number)
   vendorId?: number;
 
   @ApiPropertyOptional({ description: "Center zipcode for geo-filtering" })
@@ -269,14 +281,13 @@ export class ProductQueryDto {
     description: "Include products unavailable in the selected country with availability indicators",
   })
   @IsOptional()
+  @Transform(optionalBoolTransform)
   @IsBoolean()
-  @Transform(({ value }) =>
-    value === "true" ? true : value === "false" ? false : value,
-  )
   includeUnavailable?: boolean;
 
   @ApiPropertyOptional({ description: "Filter by brand" })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   brand?: string;
 
@@ -284,6 +295,7 @@ export class ProductQueryDto {
     description: "Sort field: newest | price_asc | price_desc | rating",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   sortBy?: string;
 
@@ -292,32 +304,32 @@ export class ProductQueryDto {
     default: 50,
   })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   radiusKm?: number;
 
   @ApiPropertyOptional({ description: "Minimum price" })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   minPrice?: number;
 
   @ApiPropertyOptional({ description: "Maximum price" })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   maxPrice?: number;
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsInt()
-  @Type(() => Number)
   page?: number;
 
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsInt()
-  @Type(() => Number)
   limit?: number;
 }
 
@@ -328,6 +340,7 @@ export class VendorProductQueryDto {
     description: "Search by product name, description, tags or category name",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   search?: string;
 
@@ -336,41 +349,40 @@ export class VendorProductQueryDto {
     description: "Filter by product category",
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @IsString()
   category?: string;
 
   @ApiPropertyOptional({ description: "Filter by active status" })
   @IsOptional()
+  @Transform(optionalBoolTransform)
   @IsBoolean()
-  @Transform(({ value }) =>
-    value === "true" ? true : value === "false" ? false : value,
-  )
   isActive?: boolean;
 
   @ApiPropertyOptional({ description: "Minimum base price" })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   minPrice?: number;
 
   @ApiPropertyOptional({ description: "Maximum base price" })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   maxPrice?: number;
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsInt()
   @Min(1)
-  @Type(() => Number)
   page?: number;
 
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsInt()
   @Min(1)
   @Max(100)
-  @Type(() => Number)
   limit?: number;
 }
