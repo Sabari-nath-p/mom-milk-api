@@ -47,7 +47,7 @@ export class MarketplaceController {
   @Get("listings")
   @ApiOperation({
     summary:
-      "Browse active marketplace listings (filter by category, condition, location)",
+      "Browse active marketplace listings including applicable vendor products (filter by category, condition, location, isFromVendor)",
   })
   browse(@Query() query: ListingQueryDto) {
     return this.marketplaceService.browse(query);
@@ -67,15 +67,46 @@ export class MarketplaceController {
     return this.marketplaceService.getCurrencyByZipcode(zipcode ?? "");
   }
 
-  @Get("listings/:id")
-  @ApiOperation({ summary: "Get marketplace listing detail" })
-  @ApiParam({ name: "id", type: Number })
-  @ApiQuery({ name: "zipcode", required: false, description: "Your zipcode to compute distance" })
-  getOne(
+  @Get("vendor-products/:id")
+  @ApiOperation({
+    summary: "Get vendor product details by ID for marketplace users",
+  })
+  @ApiParam({ name: "id", type: Number, description: "Vendor EcomProduct ID" })
+  @ApiQuery({
+    name: "zipcode",
+    required: false,
+    description: "Your zipcode to compute distance",
+  })
+  getVendorProductDetail(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
   ) {
-    return this.marketplaceService.getOne(id, zipcode);
+    return this.marketplaceService.getVendorProductDetail(id, zipcode);
+  }
+
+  @Get("listings/:id")
+  @ApiOperation({
+    summary:
+      "Get marketplace listing detail (pass isFromVendor=true for vendor products)",
+  })
+  @ApiParam({ name: "id", type: Number })
+  @ApiQuery({ name: "zipcode", required: false, description: "Your zipcode to compute distance" })
+  @ApiQuery({
+    name: "isFromVendor",
+    required: false,
+    type: Boolean,
+    description:
+      "Set to true when fetching details for a vendor e-commerce product from /marketplace/listings",
+  })
+  getOne(
+    @Param("id", ParseIntPipe) id: number,
+    @Query("zipcode") zipcode?: string,
+    @Query("isFromVendor") isFromVendor?: string,
+  ) {
+    return this.marketplaceService.getOne(id, {
+      zipcode,
+      isFromVendor: isFromVendor === "true" || isFromVendor === "1",
+    });
   }
 
   // ─── Authenticated: Create & Manage own listings ──────────────────────────
