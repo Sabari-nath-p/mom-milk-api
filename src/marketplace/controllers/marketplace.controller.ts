@@ -47,7 +47,7 @@ export class MarketplaceController {
   @Get("listings")
   @ApiOperation({
     summary:
-      "Browse active marketplace listings (filter by category, condition, location)",
+      "Browse active marketplace listings including applicable vendor store listings (filter by category, condition, location, isFromVendor, country)",
   })
   browse(@Query() query: ListingQueryDto) {
     return this.marketplaceService.browse(query);

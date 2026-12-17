@@ -228,6 +228,26 @@ export class ListingQueryDto {
   @IsBoolean()
   isFeatured?: boolean;
 
+  @ApiPropertyOptional({
+    description: "Filter by whether listing is from a vendor store (true = vendor products only, false = P2P listings only)",
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return value;
+  })
+  @IsBoolean()
+  isFromVendor?: boolean;
+
+  @ApiPropertyOptional({
+    example: "US",
+    description: "Optional ISO 3166-1 alpha-2 country filter for market pricing and availability",
+  })
+  @IsOptional()
+  @IsString()
+  country?: string;
+
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
   @IsInt()

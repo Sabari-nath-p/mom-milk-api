@@ -12,11 +12,18 @@ import {
   UpdateListingStatusDto,
   ListingQueryDto,
 } from "../dto/listing.dto";
-import { MarketplaceListingStatus } from "@prisma/client";
+import {
+  MarketplaceCategory,
+  MarketplaceCondition,
+  MarketplaceListingStatus,
+  Prisma,
+  ProductApprovalStatus,
+  UserType,
+  VendorApprovalStatus,
+} from "@prisma/client";
 
 import { ChatService } from "../../chat/chat.service";
 import { NotificationsService } from "../../notifications/notifications.service";
-import { UserType } from "@prisma/client";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -45,21 +52,83 @@ function deserializeListingArrays(listing: any) {
 
 const DEFAULT_CURRENCY = { symbol: "$", code: "USD" };
 
-/** Map a ZipCode table `country` string to a currency descriptor. */
+/** Map a ZipCode table `country` or ISO country code string to a currency descriptor. */
 function currencyFromCountry(country: string | null | undefined): {
   symbol: string;
   code: string;
 } {
   if (!country) return DEFAULT_CURRENCY;
   const c = country.trim().toLowerCase();
-  if (c === "india" || c === "in") return { symbol: "₹", code: "INR" };
-  if (c === "united states" || c === "us" || c === "usa")
+  if (c === "india" || c === "in" || c === "ind") return { symbol: "₹", code: "INR" };
+  if (c === "united states" || c === "united states of america" || c === "us" || c === "usa")
     return { symbol: "$", code: "USD" };
-  // Extend with more countries here as needed
+  if (c === "united arab emirates" || c === "uae" || c === "ae")
+    return { symbol: "AED", code: "AED" };
+  if (c === "united kingdom" || c === "uk" || c === "gb" || c === "great britain")
+    return { symbol: "£", code: "GBP" };
+  if (c === "canada" || c === "ca") return { symbol: "CA$", code: "CAD" };
+  if (c === "australia" || c === "au") return { symbol: "A$", code: "AUD" };
   return DEFAULT_CURRENCY;
 }
 
-/** Attach poster meta (lastWsConnectedAt, totalListingsCount), distance, and currency. */
+function resolveCountryCodeFromZipData(zipData?: {
+  country?: string | null;
+  countryCode?: string | null;
+}): string | null {
+  if (!zipData) return null;
+  if (zipData.countryCode) return zipData.countryCode.trim().toUpperCase();
+  const c = (zipData.country ?? "").trim().toLowerCase();
+  if (c === "india" || c === "in" || c === "ind") return "IN";
+  if (c === "united states" || c === "united states of america" || c === "us" || c === "usa")
+    return "US";
+  if (c === "united arab emirates" || c === "uae" || c === "ae") return "AE";
+  if (c === "united kingdom" || c === "uk" || c === "gb" || c === "great britain")
+    return "GB";
+  if (c === "canada" || c === "ca") return "CA";
+  if (c === "australia" || c === "au") return "AU";
+  return null;
+}
+
+function productMatchesMarketplaceCategory(
+  productCategoryName: string | null | undefined,
+  requestedCategory: MarketplaceCategory,
+): boolean {
+  const normName = (productCategoryName ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+
+  if (requestedCategory === MarketplaceCategory.OTHER) {
+    return !normName || normName.includes("OTHER");
+  }
+  if (!normName) return false;
+
+  const exactPhrase = requestedCategory.replace(/_/g, " ");
+  if (normName === exactPhrase || normName.includes(exactPhrase)) return true;
+
+  const keywordMap: Record<MarketplaceCategory, string[]> = {
+    CRADLES: ["CRADLE", "CRIB", "BASSINET"],
+    TOYS: ["TOY", "PLAY"],
+    CLOTHING: ["CLOTH", "APPAREL", "ONESIE", "WEAR"],
+    STROLLERS: ["STROLLER", "PRAM", "BUGGY"],
+    CAR_SEATS: ["CAR SEAT", "CARSEAT", "BOOSTER"],
+    FEEDING: ["FEED", "BOTTLE", "PUMP", "UTENSIL", "BIB"],
+    BATH: ["BATH", "TOWEL", "SOAP"],
+    SAFETY: ["SAFETY", "MONITOR", "GATE", "LOCK"],
+    BOOKS: ["BOOK"],
+    EDUCATIONAL: ["EDUCAT", "LEARN"],
+    MILK: ["MILK"],
+    BREAST_MILK: ["BREAST MILK", "BREASTMILK"],
+    FORMULA: ["FORMULA"],
+    OTHER: ["OTHER"],
+  };
+
+  return (keywordMap[requestedCategory] ?? []).some((kw) =>
+    normName.includes(kw),
+  );
+}
+
+/** Attach poster meta (lastWsConnectedAt, totalListingsCount), isFromVendor, distance, and currency. */
 function enrichListing(
   listing: any,
   distanceKm?: number | null,
@@ -70,6 +139,7 @@ function enrichListing(
 
   return {
     ...deserialized,
+    isFromVendor: false,
     user: {
       ...user,
       totalListingsCount: user._count?.marketplaceListings ?? null,
@@ -79,6 +149,89 @@ function enrichListing(
     distanceKm: distanceKm !== undefined ? distanceKm : null,
     // Currency based on listing's zipcode country; defaults to USD
     currency: currency ?? DEFAULT_CURRENCY,
+  };
+}
+
+/** Map an applicable EcomProduct to the marketplace listing item structure with isFromVendor = true. */
+function mapVendorProductToListing(
+  product: any,
+  options: {
+    distanceKm?: number | null;
+    currency?: { symbol: string; code: string };
+    price: number;
+    placeName?: string | null;
+  },
+) {
+  const vendor = product.vendor ?? {};
+  const availableStock = product.hasVariants
+    ? (product.variants ?? []).reduce(
+        (sum: number, v: any) => sum + (v.stock ?? 0),
+        0,
+      )
+    : (product.stock ?? 0);
+
+  return {
+    id: product.id,
+    productId: product.id,
+    vendorId: product.vendorId,
+    userId: vendor.userId ?? vendor.user?.id ?? null,
+    isFromVendor: true,
+    title: product.name,
+    description: product.description ?? null,
+    price: options.price,
+    quantity: null,
+    stock: availableStock,
+    hasVariants: Boolean(product.hasVariants),
+    category: product.category?.name ?? MarketplaceCategory.OTHER,
+    ecomCategory: product.category ?? null,
+    condition: MarketplaceCondition.NEW,
+    zipcode: product.zipcode,
+    placeName: options.placeName ?? vendor.cityName ?? product.zipcode,
+    originPrice: null,
+    purchasedOn: null,
+    brand: product.brand ?? null,
+    materials: [],
+    colors: [],
+    dimensions: null,
+    boxContains: [],
+    isDonation: false,
+    isFeatured: false,
+    status: MarketplaceListingStatus.ACTIVE,
+    donorBabyAge: null,
+    images: (product.images ?? []).map((img: any) => ({
+      id: img.id,
+      productId: img.productId,
+      variantId: img.variantId ?? null,
+      url: img.url,
+      altText: img.altText ?? null,
+      isPrimary: img.isPrimary,
+      sortOrder: img.sortOrder,
+      createdAt: img.createdAt,
+      updatedAt: img.updatedAt,
+    })),
+    user: {
+      id: vendor.user?.id ?? vendor.userId ?? null,
+      name: vendor.storeName ?? vendor.user?.name ?? "Vendor Store",
+      zipcode: vendor.zipcode ?? product.zipcode,
+      lastWsConnectedAt: vendor.user?.lastWsConnectedAt ?? null,
+      totalListingsCount: null,
+    },
+    vendor: {
+      id: vendor.id,
+      storeName: vendor.storeName,
+      logoUrl: vendor.logoUrl ?? null,
+      zipcode: vendor.zipcode ?? product.zipcode,
+      primaryCountryCode: vendor.primaryCountryCode ?? null,
+      isVerified: Boolean(vendor.isVerified),
+    },
+    _count: {
+      savedBy: 0,
+      reviews: product._count?.reviews ?? 0,
+    },
+    distanceKm: options.distanceKm !== undefined ? options.distanceKm : null,
+    currency: options.currency ?? DEFAULT_CURRENCY,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
   };
 }
 
@@ -363,6 +516,9 @@ export class MarketplaceService {
       radiusKm,
       minPrice,
       maxPrice,
+      isFeatured,
+      isFromVendor,
+      country,
       page = 1,
       limit = 20,
       sortBy = "newest",
@@ -372,6 +528,28 @@ export class MarketplaceService {
       limit: safeLimit,
       skip,
     } = this.normalizePagination(page, limit);
+
+    const countryCode = country?.trim().toUpperCase() || undefined;
+    let countryRecord: {
+      code: string;
+      currencyCode: string;
+      currencySymbol: string;
+      isActive: boolean;
+    } | null = null;
+    if (countryCode && (this.prisma as any).country?.findUnique) {
+      countryRecord = await this.prisma.country.findUnique({
+        where: { code: countryCode },
+        select: {
+          code: true,
+          currencyCode: true,
+          currencySymbol: true,
+          isActive: true,
+        },
+      });
+      if (!countryRecord || !countryRecord.isActive) {
+        return this.emptyPage(safePage, safeLimit);
+      }
+    }
 
     // ── Geo setup ──────────────────────────────────────────────────────────────
     // zipcodeFilter: only set when zipcode + radiusKm are both provided
@@ -399,18 +577,29 @@ export class MarketplaceService {
     }
 
     // ── DB-level sort (price / newest) ─────────────────────────────────────────
-    // distance_asc is handled in-memory after fetching
-    let dbOrderBy: any = { createdAt: "desc" }; // default: newest
-    if (sortBy === "price_asc") dbOrderBy = { price: "asc" };
-    else if (sortBy === "price_desc") dbOrderBy = { price: "desc" };
+    let p2pOrderBy: any = { createdAt: "desc" };
+    let vendorOrderBy: any = { createdAt: "desc" };
+    if (sortBy === "price_asc") {
+      p2pOrderBy = { price: "asc" };
+      vendorOrderBy = { basePrice: "asc" };
+    } else if (sortBy === "price_desc") {
+      p2pOrderBy = { price: "desc" };
+      vendorOrderBy = { basePrice: "desc" };
+    }
 
-    // ── Where clause ──────────────────────────────────────────────────────────
-    const where: any = {
+    const isDistanceSort = sortBy === "distance_asc";
+    const includeP2P = isFromVendor !== true;
+    const includeVendorProducts =
+      isFromVendor !== false &&
+      isFeatured !== true &&
+      (!condition || condition === MarketplaceCondition.NEW);
+
+    const p2pWhere: any = {
       status: MarketplaceListingStatus.ACTIVE,
       ...(category && { category }),
       ...(condition && { condition }),
       ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
-      ...(query.isFeatured !== undefined && { isFeatured: query.isFeatured }),
+      ...(isFeatured !== undefined && { isFeatured }),
       ...(minPrice !== undefined || maxPrice !== undefined
         ? {
             price: {
@@ -427,86 +616,288 @@ export class MarketplaceService {
       }),
     };
 
-    // ── Fetch from DB ─────────────────────────────────────────────────────────
-    // For distance_asc we must fetch ALL matching rows first, sort in-memory,
-    // then paginate manually.
-    const isDistanceSort = sortBy === "distance_asc";
+    const vendorWhere: any = {
+      isActive: true,
+      approvalStatus: ProductApprovalStatus.APPROVED,
+      vendor: {
+        isActive: true,
+        approvalStatus: VendorApprovalStatus.APPROVED,
+      },
+      ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
+      ...(countryCode
+        ? {
+            markets: {
+              some: {
+                countryCode,
+                isActive: true,
+                isAvailable: true,
+                approvalStatus: ProductApprovalStatus.APPROVED,
+                ...(minPrice !== undefined || maxPrice !== undefined
+                  ? {
+                      price: {
+                        ...(minPrice !== undefined && { gte: minPrice }),
+                        ...(maxPrice !== undefined && { lte: maxPrice }),
+                      },
+                    }
+                  : {}),
+              },
+            },
+          }
+        : minPrice !== undefined || maxPrice !== undefined
+          ? {
+              basePrice: {
+                ...(minPrice !== undefined && { gte: minPrice }),
+                ...(maxPrice !== undefined && { lte: maxPrice }),
+              },
+            }
+          : {}),
+      ...(search && {
+        OR: [
+          { name: { contains: search } },
+          { description: { contains: search } },
+          { tags: { contains: search } },
+          { brand: { contains: search } },
+          { vendor: { storeName: { contains: search } } },
+        ],
+      }),
+    };
 
-    let listings: any[];
-    let total: number;
+    const needsInMemoryFiltering =
+      Boolean(isDistanceSort && queryCoords) ||
+      Boolean(category && includeVendorProducts) ||
+      Boolean(countryCode);
+    const mergedTopK = skip + safeLimit;
 
-    if (isDistanceSort && queryCoords) {
-      // Fetch all (no skip/take) so we can sort by distance then paginate
-      [listings, total] = await Promise.all([
-        this.prisma.marketplaceListing.findMany({
-          where,
-          include: LISTING_INCLUDE,
-          orderBy: { createdAt: "desc" }, // secondary stable sort
-        }),
-        this.prisma.marketplaceListing.count({ where }),
+    const [p2pListings, p2pCount, vendorProducts, vendorCount] =
+      await Promise.all([
+        includeP2P
+          ? this.prisma.marketplaceListing.findMany({
+              where: p2pWhere,
+              ...(needsInMemoryFiltering ? {} : { take: mergedTopK }),
+              include: LISTING_INCLUDE,
+              orderBy: p2pOrderBy,
+            })
+          : Promise.resolve([]),
+        includeP2P && !needsInMemoryFiltering
+          ? this.prisma.marketplaceListing.count({ where: p2pWhere })
+          : Promise.resolve(0),
+        includeVendorProducts && (this.prisma as any).ecomProduct?.findMany
+          ? this.prisma.ecomProduct.findMany({
+              where: vendorWhere,
+              ...(needsInMemoryFiltering ? {} : { take: mergedTopK }),
+              include: {
+                vendor: {
+                  select: {
+                    id: true,
+                    userId: true,
+                    storeName: true,
+                    logoUrl: true,
+                    zipcode: true,
+                    cityName: true,
+                    primaryCountryCode: true,
+                    isVerified: true,
+                    user: {
+                      select: { id: true, name: true, lastWsConnectedAt: true },
+                    },
+                    markets: { where: { isActive: true } },
+                  },
+                },
+                category: { select: { id: true, name: true } },
+                markets: {
+                  where: { isActive: true, isAvailable: true },
+                },
+                images: {
+                  where: { variantId: null },
+                  orderBy: { sortOrder: "asc" },
+                },
+                variants: {
+                  where: { isActive: true },
+                  select: { id: true, stock: true, price: true },
+                },
+                _count: { select: { reviews: true } },
+              },
+              orderBy: vendorOrderBy,
+            })
+          : Promise.resolve([]),
+        includeVendorProducts &&
+        !needsInMemoryFiltering &&
+        (this.prisma as any).ecomProduct?.count
+          ? this.prisma.ecomProduct.count({ where: vendorWhere })
+          : Promise.resolve(0),
       ]);
-    } else {
-      [listings, total] = await Promise.all([
-        this.prisma.marketplaceListing.findMany({
-          where,
-          skip,
-          take: safeLimit,
-          include: LISTING_INCLUDE,
-          orderBy: dbOrderBy,
-        }),
-        this.prisma.marketplaceListing.count({ where }),
-      ]);
-    }
 
-    // ── Fetch necessary zipcodes for the retrieved listings ───────────────────
-    const zipDataMap = new Map<string, { lat: number; lon: number; country: string }>();
-    const uniqueZips = Array.from(new Set(listings.map(l => l.zipcode).filter(Boolean))) as string[];
-    
+    const applicableVendorProducts = (vendorProducts as any[]).filter(
+      (product) => {
+        if (
+          category &&
+          !productMatchesMarketplaceCategory(product.category?.name, category)
+        ) {
+          return false;
+        }
+        if (countryCode) {
+          const vendorMarkets = product.vendor?.markets ?? [];
+          if (
+            vendorMarkets.length > 0 &&
+            !vendorMarkets.some(
+              (m: any) =>
+                m.countryCode?.toUpperCase() === countryCode && m.isActive,
+            )
+          ) {
+            return false;
+          }
+          const availStock = product.hasVariants
+            ? (product.variants ?? []).reduce(
+                (s: number, v: any) => s + (v.stock ?? 0),
+                0,
+              )
+            : (product.stock ?? 0);
+          if (availStock <= 0) return false;
+        }
+        return true;
+      },
+    );
+
+    // ── Fetch necessary zipcodes across BOTH P2P listings and vendor products ─
+    const zipDataMap = new Map<
+      string,
+      {
+        lat: number;
+        lon: number;
+        country: string;
+        countryCode?: string | null;
+        placeName?: string;
+      }
+    >();
+    const uniqueZips = Array.from(
+      new Set(
+        [
+          ...p2pListings.map((l) => l.zipcode),
+          ...applicableVendorProducts.map((p) => p.zipcode),
+        ].filter(Boolean),
+      ),
+    ) as string[];
+
     if (uniqueZips.length > 0) {
       const zips = await this.prisma.zipCode.findMany({
         where: { zipcode: { in: uniqueZips } },
-        select: { zipcode: true, latitude: true, longitude: true, country: true },
+        select: {
+          zipcode: true,
+          latitude: true,
+          longitude: true,
+          country: true,
+          countryCode: true,
+          placeName: true,
+        },
       });
       for (const z of zips) {
         zipDataMap.set(z.zipcode, {
           lat: z.latitude,
           lon: z.longitude,
           country: z.country,
+          countryCode: z.countryCode,
+          placeName: z.placeName,
         });
       }
     }
 
-    // ── Attach distance, currency & deserialize array fields ─────────────────
-    let enriched = listings.map((listing) => {
-      let distanceKm: number | null = null;
-      if (queryCoords && listing.zipcode) {
-        const data = zipDataMap.get(listing.zipcode);
-        if (data) {
-          distanceKm = this.geoService.calculateDistance(
-            queryCoords.lat,
-            queryCoords.lon,
-            data.lat,
-            data.lon,
-          );
-        }
-      }
+    const filteredP2PListings = countryCode
+      ? p2pListings.filter((l) => {
+          const zd = zipDataMap.get(l.zipcode ?? "");
+          return resolveCountryCodeFromZipData(zd) === countryCode;
+        })
+      : p2pListings;
+
+    const computeDist = (itemZip?: string | null): number | null => {
+      if (!queryCoords || !itemZip) return null;
+      const data = zipDataMap.get(itemZip);
+      if (!data) return null;
+      return this.geoService.calculateDistance(
+        queryCoords.lat,
+        queryCoords.lon,
+        data.lat,
+        data.lon,
+      );
+    };
+
+    const enrichedP2P = filteredP2PListings.map((listing) => {
+      const distanceKm = computeDist(listing.zipcode);
       const zipData = zipDataMap.get(listing.zipcode ?? "");
-      const currency = currencyFromCountry(zipData?.country);
+      const currency = currencyFromCountry(
+        zipData?.countryCode ?? zipData?.country,
+      );
       return enrichListing(listing, distanceKm, currency);
     });
 
-    // ── In-memory distance sort + paginate ────────────────────────────────────
+    const enrichedVendors = applicableVendorProducts.map((product) => {
+      const distanceKm = computeDist(product.zipcode);
+      const zipData = zipDataMap.get(product.zipcode ?? "");
+      const market = countryCode
+        ? (product.markets ?? []).find(
+            (m: any) =>
+              m.countryCode?.toUpperCase() === countryCode &&
+              m.isActive &&
+              m.isAvailable,
+          )
+        : undefined;
+
+      const resolvedPrice = market
+        ? Number(
+            (market.price instanceof Prisma.Decimal
+              ? market.price
+              : new Prisma.Decimal(String(market.price))
+            ).toFixed(2),
+          )
+        : product.basePrice;
+
+      const currency = market
+        ? countryRecord && countryRecord.code === countryCode
+          ? {
+              symbol: countryRecord.currencySymbol,
+              code: market.currency || countryRecord.currencyCode,
+            }
+          : currencyFromCountry(countryCode)
+        : currencyFromCountry(
+            product.originCountryCode ??
+              product.vendor?.primaryCountryCode ??
+              zipData?.countryCode ??
+              zipData?.country,
+          );
+
+      return mapVendorProductToListing(product, {
+        distanceKm,
+        currency,
+        price: resolvedPrice,
+        placeName:
+          zipData?.placeName ?? product.vendor?.cityName ?? product.zipcode,
+      });
+    });
+
+    const merged = [...enrichedP2P, ...enrichedVendors];
+
     if (isDistanceSort && queryCoords) {
-      enriched.sort((a, b) => {
+      merged.sort((a, b) => {
         const da = a.distanceKm ?? Infinity;
         const db = b.distanceKm ?? Infinity;
         return da - db;
       });
-      enriched = enriched.slice(skip, skip + safeLimit);
+    } else if (sortBy === "price_asc") {
+      merged.sort((a, b) => Number(a.price) - Number(b.price));
+    } else if (sortBy === "price_desc") {
+      merged.sort((a, b) => Number(b.price) - Number(a.price));
+    } else {
+      merged.sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      );
     }
 
+    const total = needsInMemoryFiltering
+      ? merged.length
+      : p2pCount + vendorCount;
+    const pageItems = merged.slice(skip, skip + safeLimit);
+
     return {
-      data: enriched,
+      data: pageItems,
       pagination: {
         currentPage: safePage,
         totalPages: Math.ceil(total / safeLimit),
