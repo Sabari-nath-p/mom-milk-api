@@ -39,7 +39,6 @@ const PRODUCT_INCLUDE = {
       isVerified: true,
     },
   },
-  category: { select: { id: true, name: true } },
   markets: {
     where: { isActive: true },
     orderBy: { countryCode: "asc" as const },
@@ -108,6 +107,7 @@ export class EcomProductsService {
       markets,
       basePrice,
       originCountryCode,
+      category,
       ...productData
     } = dto;
 
@@ -122,6 +122,8 @@ export class EcomProductsService {
       ? originCountryCode.trim().toUpperCase()
       : (vendor.primaryCountryCode ?? undefined);
 
+    const normalizedCategory = category?.trim() || undefined;
+
     const normalizedProductImages = this.normalizeImages(images);
 
     const productCreatePayload = {
@@ -129,6 +131,9 @@ export class EcomProductsService {
       basePrice: resolvedBasePrice,
       vendorId: vendor.id,
       zipcode: vendor.zipcode,
+      ...(normalizedCategory !== undefined && {
+        category: normalizedCategory,
+      }),
       ...(normalizedOriginCountry && {
         originCountryCode: normalizedOriginCountry,
       }),
@@ -193,13 +198,23 @@ export class EcomProductsService {
   async update(userId: number, productId: number, dto: UpdateProductDto) {
     await this.vendorService.ensureVendorOwnsProduct(userId, productId);
 
-    const { images, variants, markets, originCountryCode, ...productData } = dto;
+    const {
+      images,
+      variants,
+      markets,
+      originCountryCode,
+      category,
+      ...productData
+    } = dto;
 
     return this.prisma.$transaction(async (tx) => {
       await tx.ecomProduct.update({
         where: { id: productId },
         data: {
           ...productData,
+          ...(category !== undefined && {
+            category: category ? category.trim() || null : null,
+          }),
           ...(originCountryCode !== undefined && {
             originCountryCode: originCountryCode.trim().toUpperCase(),
           }),
@@ -295,7 +310,7 @@ export class EcomProductsService {
   async findAll(query: ProductQueryDto) {
     const {
       search,
-      categoryId,
+      category,
       vendorId,
       zipcode,
       country,
@@ -309,6 +324,7 @@ export class EcomProductsService {
       limit = 20,
     } = query;
     const skip = (page - 1) * limit;
+    const normalizedCategory = category?.trim() || undefined;
 
     // 1. Country-based market filtering mode (?country=US)
     if (country && this.productMarketService) {
@@ -317,7 +333,7 @@ export class EcomProductsService {
         isActive: true,
         approvalStatus: "APPROVED",
         vendor: { isActive: true, approvalStatus: "APPROVED" },
-        ...(categoryId && { categoryId }),
+        ...(normalizedCategory && { category: normalizedCategory }),
         ...(vendorId && { vendorId }),
         ...(brand && { brand: { contains: brand } }),
         ...(!includeUnavailable && {
@@ -342,6 +358,7 @@ export class EcomProductsService {
           OR: [
             { name: { contains: search } },
             { description: { contains: search } },
+            { category: { contains: search } },
             { tags: { contains: search } },
             { brand: { contains: search } },
             { sku: { contains: search } },
@@ -448,7 +465,7 @@ export class EcomProductsService {
 
     const where: any = {
       isActive: true,
-      ...(categoryId && { categoryId }),
+      ...(normalizedCategory && { category: normalizedCategory }),
       ...(vendorId && { vendorId }),
       ...(brand && { brand: { contains: brand } }),
       ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
@@ -464,6 +481,7 @@ export class EcomProductsService {
         OR: [
           { name: { contains: search } },
           { description: { contains: search } },
+          { category: { contains: search } },
           { tags: { contains: search } },
           { brand: { contains: search } },
         ],
@@ -628,7 +646,7 @@ export class EcomProductsService {
 
     const {
       search,
-      categoryId,
+      category,
       isActive,
       minPrice,
       maxPrice,
@@ -636,10 +654,11 @@ export class EcomProductsService {
       limit = 20,
     } = query;
     const term = search?.trim();
+    const normalizedCategory = category?.trim() || undefined;
 
     const where: any = {
       vendorId: vendor.id,
-      ...(categoryId && { categoryId }),
+      ...(normalizedCategory && { category: normalizedCategory }),
       ...(isActive !== undefined && { isActive }),
       ...(minPrice !== undefined || maxPrice !== undefined
         ? {
@@ -654,7 +673,7 @@ export class EcomProductsService {
           { name: { contains: term } },
           { description: { contains: term } },
           { tags: { contains: term } },
-          { category: { name: { contains: term } } },
+          { category: { contains: term } },
         ],
       }),
     };

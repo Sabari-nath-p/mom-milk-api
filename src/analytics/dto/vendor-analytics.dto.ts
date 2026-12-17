@@ -55,12 +55,10 @@ export class VendorAnalyticsDateRangeDto {
 }
 
 export class VendorProductAnalyticsQueryDto extends VendorAnalyticsDateRangeDto {
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({ description: "Filter by product category" })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  categoryId?: number;
+  @IsString()
+  category?: string;
 
   @ApiPropertyOptional({ description: "Search by product name or SKU/tags" })
   @IsOptional()
@@ -137,12 +135,10 @@ export class VendorSalesReportQueryDto extends VendorAnalyticsDateRangeDto {
   @IsIn(["day", "week", "month"])
   groupBy?: VendorAnalyticsGroupBy = "day";
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({ description: "Filter by product category" })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  categoryId?: number;
+  @IsString()
+  category?: string;
 
   @ApiPropertyOptional({
     enum: EcomOrderStatus,

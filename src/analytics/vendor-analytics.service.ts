@@ -181,7 +181,7 @@ export class VendorAnalyticsService {
     const currency = await this.resolveCurrency(vendor.zipcode);
 
     const {
-      categoryId,
+      category,
       search,
       isActive,
       sortBy = "revenue",
@@ -191,14 +191,18 @@ export class VendorAnalyticsService {
     } = query;
 
     const term = search?.trim();
+    const normalizedCategory = category?.trim() || undefined;
     const productWhere: any = {
       vendorId: vendor.id,
-      ...(categoryId !== undefined && { categoryId }),
+      ...(normalizedCategory !== undefined && {
+        category: normalizedCategory,
+      }),
       ...(isActive !== undefined && { isActive }),
       ...(term && {
         OR: [
           { name: { contains: term } },
           { description: { contains: term } },
+          { category: { contains: term } },
           { tags: { contains: term } },
           { variants: { some: { sku: { contains: term } } } },
         ],
@@ -208,7 +212,6 @@ export class VendorAnalyticsService {
     const products = await this.prisma.ecomProduct.findMany({
       where: productWhere,
       include: {
-        category: { select: { id: true, name: true } },
         images: {
           where: { variantId: null },
           orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
@@ -388,7 +391,6 @@ export class VendorAnalyticsService {
     const product = await this.prisma.ecomProduct.findUnique({
       where: { id: productId },
       include: {
-        category: { select: { id: true, name: true } },
         images: {
           where: { variantId: null },
           orderBy: [{ isPrimary: "desc" }, { sortOrder: "asc" }],
@@ -608,12 +610,13 @@ export class VendorAnalyticsService {
     const groupBy = query.groupBy ?? "day";
     const currency = await this.resolveCurrency(vendor.zipcode);
 
+    const normalizedCategory = query.category?.trim() || undefined;
     const orderItems = await this.prisma.ecomOrderItem.findMany({
       where: {
         product: {
           vendorId: vendor.id,
-          ...(query.categoryId !== undefined && {
-            categoryId: query.categoryId,
+          ...(normalizedCategory !== undefined && {
+            category: normalizedCategory,
           }),
         },
         order: {
@@ -638,8 +641,7 @@ export class VendorAnalyticsService {
         quantity: true,
         product: {
           select: {
-            categoryId: true,
-            category: { select: { id: true, name: true } },
+            category: true,
           },
         },
         order: {
@@ -682,7 +684,7 @@ export class VendorAnalyticsService {
     const categoryMap = new Map<
       string,
       {
-        categoryId: number | null;
+        category: string;
         categoryName: string;
         unitsSold: number;
         revenue: number;
@@ -755,12 +757,11 @@ export class VendorAnalyticsService {
       bucket.revenue += lineAmount;
 
       // Category breakdown
-      const catId = item.product?.category?.id ?? null;
-      const catName = item.product?.category?.name ?? "Uncategorized";
-      const catKey = `${catId ?? "uncategorized"}`;
+      const catName = item.product?.category?.trim() || "Uncategorized";
+      const catKey = catName.toLowerCase();
       if (!categoryMap.has(catKey)) {
         categoryMap.set(catKey, {
-          categoryId: catId,
+          category: catName,
           categoryName: catName,
           unitsSold: 0,
           revenue: 0,
@@ -826,7 +827,7 @@ export class VendorAnalyticsService {
     const categoryBreakdown = Array.from(categoryMap.values())
       .sort((a, b) => b.revenue - a.revenue)
       .map((c) => ({
-        categoryId: c.categoryId,
+        category: c.category,
         categoryName: c.categoryName,
         ordersCount: c._orderIds.size,
         unitsSold: c.unitsSold,

@@ -153,11 +153,15 @@ export class UpdateVariantDto extends PartialType(CreateVariantDto) {
 // ─── Product ─────────────────────────────────────────────────────────────────
 
 export class CreateProductDto {
-  @ApiPropertyOptional({ description: "Category ID (optional)" })
+  @ApiPropertyOptional({
+    example: "FEEDING",
+    description:
+      "Product category name/string (e.g. FEEDING, CLOTHING, Baby Care)",
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @IsString()
+  @MaxLength(191)
+  category?: string;
 
   @ApiProperty({ example: "Organic Baby Onesie" })
   @IsString()
@@ -250,16 +254,20 @@ export class UpdateProductDto extends PartialType(CreateProductDto) {
 // ─── Query Filters ────────────────────────────────────────────────────────────
 
 export class ProductQueryDto {
-  @ApiPropertyOptional({ description: "Search by name or description" })
+  @ApiPropertyOptional({
+    description: "Search by name, description, tags, brand, or category",
+  })
   @IsOptional()
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    example: "FEEDING",
+    description: "Filter by product category",
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @IsString()
+  category?: string;
 
   @ApiPropertyOptional({ description: "Filter by vendor ID" })
   @IsOptional()
@@ -345,11 +353,13 @@ export class VendorProductQueryDto {
   @IsString()
   search?: string;
 
-  @ApiPropertyOptional({ description: "Filter by category ID" })
+  @ApiPropertyOptional({
+    example: "FEEDING",
+    description: "Filter by product category",
+  })
   @IsOptional()
-  @IsInt()
-  @Type(() => Number)
-  categoryId?: number;
+  @IsString()
+  category?: string;
 
   @ApiPropertyOptional({ description: "Filter by active status" })
   @IsOptional()

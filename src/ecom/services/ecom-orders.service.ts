@@ -841,7 +841,7 @@ export class EcomOrdersService {
                   select: { id: true, url: true, isPrimary: true },
                   orderBy: { isPrimary: "desc" },
                 },
-                category: { select: { id: true, name: true } },
+                category: true,
               },
             },
             variant: {

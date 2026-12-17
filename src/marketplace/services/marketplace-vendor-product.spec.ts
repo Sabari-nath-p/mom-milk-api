@@ -15,7 +15,7 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
   const baseVendorProduct = {
     id: 42,
     vendorId: 7,
-    categoryId: 3,
+    category: "FEEDING",
     originCountryCode: "IN",
     name: "Hospital Grade Breast Pump",
     description: "Whisper quiet dual pump",
@@ -55,10 +55,6 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
         { id: 1, countryCode: "IN", isActive: true },
         { id: 2, countryCode: "US", isActive: true },
       ],
-    },
-    category: {
-      id: 3,
-      name: "PUMPS",
     },
     markets: [
       {
@@ -218,6 +214,7 @@ describe("MarketplaceService & MarketplaceController - Vendor Product Details", 
     expect(result.basePrice).toBe(4500);
     expect(result.stock).toBe(8);
     expect(result.hasVariants).toBe(true);
+    expect(result.category).toBe("FEEDING");
     expect(result.sku).toBe("MC-BP-01");
     expect(result.currency).toEqual({ symbol: "₹", code: "INR" });
     expect(result.distanceKm).toBe(4.25);

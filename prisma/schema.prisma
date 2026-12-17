@@ -599,7 +599,6 @@ model EcomCategory {
   imageUrl    String?
   isActive    Boolean  @default(true)
   sortOrder   Int      @default(0)
-  products    EcomProduct[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -613,8 +612,7 @@ model EcomProduct {
   vendorId      Int
   vendor        Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
 
-  categoryId    Int?
-  category      EcomCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  category      String?
 
   originCountryCode String?  @db.Char(2)
   originCountry     Country? @relation(fields: [originCountryCode], references: [code], onDelete: SetNull)
@@ -649,7 +647,7 @@ model EcomProduct {
   updatedAt     DateTime              @updatedAt
 
   @@index([vendorId])
-  @@index([categoryId])
+  @@index([category])
   @@index([zipcode])
   @@index([isActive, approvalStatus])
   @@map("ecom_products")

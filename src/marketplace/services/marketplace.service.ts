@@ -89,6 +89,22 @@ function resolveCountryCodeFromZipData(zipData?: {
   return null;
 }
 
+function resolveEcomProductCategory(rawCategory: any): string | null {
+  if (typeof rawCategory === "string") {
+    const trimmed = rawCategory.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (
+    rawCategory &&
+    typeof rawCategory === "object" &&
+    typeof rawCategory.name === "string"
+  ) {
+    const trimmed = rawCategory.name.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
 function productMatchesMarketplaceCategory(
   productCategoryName: string | null | undefined,
   requestedCategory: MarketplaceCategory,
@@ -170,6 +186,8 @@ function mapVendorProductToListing(
       )
     : (product.stock ?? 0);
 
+  const resolvedCategory = resolveEcomProductCategory(product.category);
+
   return {
     id: product.id,
     productId: product.id,
@@ -182,8 +200,8 @@ function mapVendorProductToListing(
     quantity: null,
     stock: availableStock,
     hasVariants: Boolean(product.hasVariants),
-    category: product.category?.name ?? MarketplaceCategory.OTHER,
-    ecomCategory: product.category ?? null,
+    category: resolvedCategory ?? MarketplaceCategory.OTHER,
+    ecomCategory: resolvedCategory,
     condition: MarketplaceCondition.NEW,
     zipcode: product.zipcode,
     placeName: options.placeName ?? vendor.cityName ?? product.zipcode,
@@ -517,12 +535,6 @@ export class MarketplaceService {
                 isActive: true,
               },
             },
-          },
-        },
-        category: {
-          select: {
-            id: true,
-            name: true,
           },
         },
         markets: {
@@ -1038,7 +1050,6 @@ export class MarketplaceService {
                     markets: { where: { isActive: true } },
                   },
                 },
-                category: { select: { id: true, name: true } },
                 markets: {
                   where: { isActive: true, isAvailable: true },
                 },
@@ -1066,7 +1077,10 @@ export class MarketplaceService {
       (product) => {
         if (
           category &&
-          !productMatchesMarketplaceCategory(product.category?.name, category)
+          !productMatchesMarketplaceCategory(
+            resolveEcomProductCategory(product.category),
+            category,
+          )
         ) {
           return false;
         }
