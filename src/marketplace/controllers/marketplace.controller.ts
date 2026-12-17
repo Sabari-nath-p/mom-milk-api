@@ -67,15 +67,64 @@ export class MarketplaceController {
     return this.marketplaceService.getCurrencyByZipcode(zipcode ?? "");
   }
 
+  @Get("vendor-products/:id")
+  @ApiOperation({
+    summary: "Get vendor product details by ID for marketplace users",
+  })
+  @ApiParam({ name: "id", type: Number, description: "Vendor EcomProduct ID" })
+  @ApiQuery({
+    name: "zipcode",
+    required: false,
+    description: "Your zipcode to compute distance",
+  })
+  @ApiQuery({
+    name: "country",
+    required: false,
+    description:
+      "ISO 3166-1 alpha-2 country code (e.g. IN, US) for market pricing & availability",
+  })
+  getVendorProductDetail(
+    @Param("id", ParseIntPipe) id: number,
+    @Query("zipcode") zipcode?: string,
+    @Query("country") country?: string,
+  ) {
+    return this.marketplaceService.getVendorProductDetail(id, {
+      zipcode,
+      country,
+    });
+  }
+
   @Get("listings/:id")
-  @ApiOperation({ summary: "Get marketplace listing detail" })
+  @ApiOperation({
+    summary:
+      "Get marketplace listing detail (pass isFromVendor=true for vendor products)",
+  })
   @ApiParam({ name: "id", type: Number })
   @ApiQuery({ name: "zipcode", required: false, description: "Your zipcode to compute distance" })
+  @ApiQuery({
+    name: "country",
+    required: false,
+    description:
+      "ISO 3166-1 alpha-2 country code (e.g. IN, US) for vendor product market pricing & availability",
+  })
+  @ApiQuery({
+    name: "isFromVendor",
+    required: false,
+    type: Boolean,
+    description:
+      "Set to true when fetching details for a vendor store item from /marketplace/listings",
+  })
   getOne(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
+    @Query("country") country?: string,
+    @Query("isFromVendor") isFromVendor?: string,
   ) {
-    return this.marketplaceService.getOne(id, zipcode);
+    return this.marketplaceService.getOne(id, {
+      zipcode,
+      country,
+      isFromVendor: isFromVendor === "true" || isFromVendor === "1",
+    });
   }
 
   // ─── Authenticated: Create & Manage own listings ──────────────────────────

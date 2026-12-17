@@ -479,7 +479,343 @@ export class MarketplaceService {
     return this.prisma.marketplaceListing.delete({ where: { id: listingId } });
   }
 
-  async getOne(listingId: number, queryZipcode?: string) {
+  async getVendorProductDetail(
+    productId: number,
+    options?: {
+      zipcode?: string;
+      country?: string;
+    },
+  ) {
+    const product = await this.prisma.ecomProduct.findUnique({
+      where: { id: productId },
+      include: {
+        vendor: {
+          select: {
+            id: true,
+            userId: true,
+            storeName: true,
+            logoUrl: true,
+            zipcode: true,
+            cityName: true,
+            regionCode: true,
+            primaryCountryCode: true,
+            isVerified: true,
+            isActive: true,
+            approvalStatus: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                lastWsConnectedAt: true,
+              },
+            },
+            markets: {
+              where: { isActive: true },
+              select: {
+                id: true,
+                countryCode: true,
+                isActive: true,
+              },
+            },
+          },
+        },
+        category: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+        markets: {
+          where: { isActive: true },
+          include: { country: true },
+          orderBy: { countryCode: "asc" },
+        },
+        images: {
+          where: { variantId: null },
+          orderBy: { sortOrder: "asc" },
+        },
+        variants: {
+          where: { isActive: true },
+          orderBy: { id: "asc" },
+          include: {
+            images: { orderBy: { sortOrder: "asc" } },
+          },
+        },
+        reviews: {
+          where: { isHidden: false },
+          orderBy: [{ isVerifiedPurchase: "desc" }, { createdAt: "desc" }],
+          take: 10,
+          include: {
+            user: { select: { id: true, name: true } },
+            replies: {
+              orderBy: { createdAt: "asc" },
+              include: {
+                user: { select: { id: true, name: true } },
+              },
+            },
+          },
+        },
+        _count: { select: { reviews: true } },
+      },
+    });
+
+    if (
+      !product ||
+      !product.isActive ||
+      String(product.approvalStatus ?? "APPROVED") !== "APPROVED" ||
+      !product.vendor ||
+      !product.vendor.isActive ||
+      String(product.vendor.approvalStatus ?? "APPROVED") !== "APPROVED"
+    ) {
+      throw new NotFoundException("Vendor product not found");
+    }
+
+    const queryZipcode = options?.zipcode?.trim() || undefined;
+    const requestedCountry = options?.country?.trim().toUpperCase() || undefined;
+    const productZipcode = product.zipcode ?? product.vendor.zipcode ?? null;
+
+    let distanceKm: number | null = null;
+    if (queryZipcode && productZipcode) {
+      distanceKm = await this.computeDistance(queryZipcode, productZipcode);
+    }
+
+    const zipData = productZipcode
+      ? await this.geoService.getZipCodeCoordinates(productZipcode, {
+          allowExternalLookup: false,
+        })
+      : null;
+
+    const placeName =
+      zipData?.placeName ||
+      [product.vendor.cityName, product.vendor.regionCode]
+        .filter(Boolean)
+        .join(", ") ||
+      null;
+
+    const activeVariants = (product.variants ?? []).map((v: any) => ({
+      ...v,
+      price: Number(v.price),
+      stock: v.stock ?? 0,
+      images: v.images ?? [],
+    }));
+
+    const totalStock = product.hasVariants
+      ? activeVariants.reduce((sum: number, v: any) => sum + (v.stock ?? 0), 0)
+      : product.stock ?? 0;
+
+    const hasAvailableStock = product.hasVariants
+      ? activeVariants.some((v: any) => (v.stock ?? 0) > 0)
+      : (product.stock ?? 0) > 0;
+
+    const activeMarkets = product.markets ?? [];
+    const baseCountryHint =
+      requestedCountry ??
+      zipData?.countryCode ??
+      zipData?.country ??
+      product.vendor.primaryCountryCode ??
+      product.originCountryCode ??
+      null;
+
+    let resolvedPrice = Number(product.basePrice);
+    let resolvedCurrency = currencyFromCountry(baseCountryHint);
+    let marketAvailability: Record<string, any> | null = null;
+
+    if (requestedCountry) {
+      const hasCountryModel = Boolean(this.prisma.country?.findUnique);
+      const countryRecord = hasCountryModel
+        ? await this.prisma.country.findUnique({
+            where: { code: requestedCountry },
+          })
+        : null;
+
+      if (hasCountryModel && (!countryRecord || !countryRecord.isActive)) {
+        marketAvailability = {
+          available: false,
+          reason: "INVALID_COUNTRY",
+          message: `Country '${requestedCountry}' is not supported or is inactive`,
+          countryCode: requestedCountry,
+        };
+      } else {
+        const vendorMarkets = product.vendor.markets ?? [];
+        const vendorSellsInCountry =
+          vendorMarkets.length === 0 ||
+          vendorMarkets.some(
+            (m: any) =>
+              m.countryCode?.trim().toUpperCase() === requestedCountry &&
+              m.isActive,
+          );
+
+        const matchedMarket = activeMarkets.find(
+          (m: any) =>
+            m.countryCode?.trim().toUpperCase() === requestedCountry &&
+            m.isActive &&
+            m.isAvailable,
+        );
+
+        if (!vendorSellsInCountry) {
+          marketAvailability = {
+            available: false,
+            reason: "VENDOR_MARKET_INACTIVE",
+            message: `Vendor does not actively sell in ${requestedCountry}`,
+            countryCode: requestedCountry,
+          };
+        } else if (!matchedMarket) {
+          marketAvailability = {
+            available: false,
+            reason: "MARKET_NOT_AVAILABLE",
+            message: `Product is not available in ${requestedCountry}`,
+            countryCode: requestedCountry,
+          };
+        } else if (
+          matchedMarket.approvalStatus &&
+          String(matchedMarket.approvalStatus) !== "APPROVED"
+        ) {
+          marketAvailability = {
+            available: false,
+            reason: "MARKET_UNAPPROVED",
+            message: `Product market listing in ${requestedCountry} is ${matchedMarket.approvalStatus}`,
+            countryCode: requestedCountry,
+          };
+        } else {
+          resolvedPrice = Number(matchedMarket.price);
+          resolvedCurrency = {
+            symbol:
+              matchedMarket.country?.currencySymbol ??
+              countryRecord?.currencySymbol ??
+              currencyFromCountry(requestedCountry).symbol,
+            code:
+              matchedMarket.currency ??
+              matchedMarket.country?.currencyCode ??
+              countryRecord?.currencyCode ??
+              currencyFromCountry(requestedCountry).code,
+          };
+
+          marketAvailability = hasAvailableStock
+            ? {
+                available: true,
+                reason: "AVAILABLE",
+                message: "Product is available in selected country",
+                countryCode: requestedCountry,
+                availableStock: totalStock,
+                marketPrice: resolvedPrice.toFixed(2),
+                marketPriceNumber: resolvedPrice,
+                currency: resolvedCurrency.code,
+              }
+            : {
+                available: false,
+                reason: "OUT_OF_STOCK",
+                message: "Product is out of stock",
+                countryCode: requestedCountry,
+                availableStock: 0,
+                marketPrice: resolvedPrice.toFixed(2),
+                marketPriceNumber: resolvedPrice,
+                currency: resolvedCurrency.code,
+              };
+        }
+      }
+    } else if (baseCountryHint) {
+      const normalizedHint = baseCountryHint.trim().toUpperCase();
+      const matchedLocalMarket = activeMarkets.find(
+        (m: any) =>
+          m.countryCode?.trim().toUpperCase() === normalizedHint &&
+          m.isActive &&
+          m.isAvailable &&
+          (!m.approvalStatus || String(m.approvalStatus) === "APPROVED"),
+      );
+      if (matchedLocalMarket) {
+        resolvedPrice = Number(matchedLocalMarket.price);
+        resolvedCurrency = {
+          symbol:
+            matchedLocalMarket.country?.currencySymbol ??
+            resolvedCurrency.symbol,
+          code:
+            matchedLocalMarket.currency ??
+            matchedLocalMarket.country?.currencyCode ??
+            resolvedCurrency.code,
+        };
+      }
+    }
+
+    if (this.prisma.ecomProduct?.update) {
+      this.prisma.ecomProduct
+        .update({
+          where: { id: product.id },
+          data: { views: { increment: 1 } },
+        })
+        .catch(() => undefined);
+    }
+
+    const baseMapped = mapVendorProductToListing(product, {
+      distanceKm,
+      currency: resolvedCurrency,
+      price: resolvedPrice,
+      placeName,
+    });
+
+    const sanitizedVendor = {
+      id: product.vendor.id,
+      userId: product.vendor.userId,
+      storeName: product.vendor.storeName,
+      logoUrl: product.vendor.logoUrl ?? null,
+      zipcode: product.vendor.zipcode ?? null,
+      cityName: product.vendor.cityName ?? null,
+      regionCode: product.vendor.regionCode ?? null,
+      primaryCountryCode: product.vendor.primaryCountryCode ?? null,
+      isVerified: Boolean(product.vendor.isVerified),
+      user: product.vendor.user ?? null,
+    };
+
+    return {
+      ...baseMapped,
+      isFromVendor: true,
+      name: product.name,
+      displayPrice: resolvedPrice,
+      basePrice: Number(product.basePrice),
+      stock: totalStock,
+      sku: product.sku ?? null,
+      tags: product.tags ?? null,
+      originCountryCode: product.originCountryCode ?? null,
+      averageRating:
+        product.averageRating !== undefined && product.averageRating !== null
+          ? Number(product.averageRating)
+          : 0,
+      totalReviews: product.totalReviews ?? 0,
+      views: product.views ?? 0,
+      impressions: product.impressions ?? 0,
+      variants: activeVariants,
+      markets: activeMarkets.map((m: any) => ({
+        ...m,
+        price: Number(m.price),
+      })),
+      reviews: product.reviews ?? [],
+      vendor: sanitizedVendor,
+      marketAvailability,
+    };
+  }
+
+  async getOne(
+    listingId: number,
+    optionsOrZipcode?:
+      | string
+      | {
+          zipcode?: string;
+          country?: string;
+          isFromVendor?: boolean;
+        },
+  ) {
+    const options =
+      typeof optionsOrZipcode === "string"
+        ? { zipcode: optionsOrZipcode }
+        : (optionsOrZipcode ?? {});
+
+    if (options.isFromVendor === true) {
+      return this.getVendorProductDetail(listingId, {
+        zipcode: options.zipcode,
+        country: options.country,
+      });
+    }
+
+    const queryZipcode = options.zipcode;
     const listing = await this.prisma.marketplaceListing.findUnique({
       where: { id: listingId },
       include: {
