@@ -318,6 +318,60 @@ export class EcomOrdersService {
       ],
     };
 
+    let resolvedAddress: {
+      recipientName: string | null;
+      phone: string | null;
+      addressLine1: string;
+      addressLine2: string | null;
+      city: string | null;
+      state: string | null;
+      zipcode: string;
+      country: string | null;
+    } | null = null;
+
+    if (dto.addressId !== undefined) {
+      resolvedAddress = this.prisma.userAddress?.findFirst
+        ? await this.prisma.userAddress.findFirst({
+            where: { id: dto.addressId, userId },
+          })
+        : null;
+      if (!resolvedAddress) {
+        throw new NotFoundException("Selected shipping address not found");
+      }
+    } else if (
+      !dto.shippingAddress &&
+      !dto.shippingZipcode &&
+      this.prisma.userAddress?.findFirst
+    ) {
+      resolvedAddress = await this.prisma.userAddress.findFirst({
+        where: { userId },
+        orderBy: [
+          { isDefault: "desc" },
+          { updatedAt: "desc" },
+          { createdAt: "desc" },
+        ],
+      });
+    }
+
+    const formattedSavedAddress = resolvedAddress
+      ? [
+          resolvedAddress.addressLine1,
+          resolvedAddress.addressLine2,
+          resolvedAddress.city,
+          resolvedAddress.state,
+          resolvedAddress.country,
+        ]
+          .filter(Boolean)
+          .join(", ")
+      : undefined;
+
+    const shippingName =
+      dto.shippingName ?? resolvedAddress?.recipientName ?? undefined;
+    const shippingPhone =
+      dto.shippingPhone ?? resolvedAddress?.phone ?? undefined;
+    const shippingAddress = dto.shippingAddress ?? formattedSavedAddress;
+    const shippingZipcode = dto.shippingZipcode ?? resolvedAddress?.zipcode;
+
     const notesPayload = this.serializeOrderNotes(
       dto.notes || null,
       initialTracking,
@@ -330,10 +384,10 @@ export class EcomOrdersService {
           userId,
           totalAmount,
           notes: notesPayload,
-          shippingName: dto.shippingName,
-          shippingPhone: dto.shippingPhone,
-          shippingAddress: dto.shippingAddress,
-          shippingZipcode: dto.shippingZipcode,
+          shippingName,
+          shippingPhone,
+          shippingAddress,
+          shippingZipcode,
           items: { create: orderItems },
         },
         include: ORDER_INCLUDE,

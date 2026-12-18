@@ -17,6 +17,12 @@ import { Type, Transform } from "class-transformer";
 const trimOptionalString = ({ value }: { value: unknown }) =>
   typeof value === "string" ? value.trim() || undefined : value;
 
+const optionalNumberTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? value : parsed;
+};
+
 // ─── Product Image ────────────────────────────────────────────────────────────
 
 export class ProductImageDto {
@@ -215,18 +221,45 @@ export class ProductQueryDto {
   @Type(() => Number)
   vendorId?: number;
 
-  @ApiPropertyOptional({ description: "Center zipcode for geo-filtering" })
+  @ApiPropertyOptional({
+    description: "Saved user address ID to filter products by that address's country",
+  })
   @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsInt()
+  addressId?: number;
+
+  @ApiPropertyOptional({
+    description: "Center zipcode / pincode for location/country filtering",
+  })
+  @IsOptional()
+  @Transform(trimOptionalString)
   @IsString()
   zipcode?: string;
 
   @ApiPropertyOptional({
-    description: "Radius in km (used with zipcode)",
-    default: 50,
+    description: "Alias for zipcode (Indian pincode support)",
   })
   @IsOptional()
+  @Transform(trimOptionalString)
+  @IsString()
+  pincode?: string;
+
+  @ApiPropertyOptional({
+    description: "Optional country override (e.g. India, IN, US)",
+  })
+  @IsOptional()
+  @Transform(trimOptionalString)
+  @IsString()
+  country?: string;
+
+  @ApiPropertyOptional({
+    description:
+      "Optional radius in km around the resolved zipcode. When omitted, products in the address country are returned.",
+  })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
   @IsNumber()
-  @Type(() => Number)
   radiusKm?: number;
 
   @ApiPropertyOptional({ description: "Minimum price" })

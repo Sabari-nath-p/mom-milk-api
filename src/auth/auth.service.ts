@@ -437,6 +437,9 @@ export class AuthService {
       where: { id: userId },
       include: {
         babies: true,
+        addresses: {
+          orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+        },
       },
     });
 

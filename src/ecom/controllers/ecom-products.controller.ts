@@ -19,6 +19,7 @@ import {
   ApiQuery,
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
+import { OptionalJwtAuthGuard } from "../../auth/guards/optional-jwt-auth.guard";
 import { EcomProductsService } from "../services/ecom-products.service";
 import {
   CreateProductDto,
@@ -37,12 +38,15 @@ export class EcomProductsController {
 
   // ─── Products (Public read) ───────────────────────────────────────────────
 
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @Get("products")
   @ApiOperation({
-    summary: "Browse products with filters (search, category, location radius)",
+    summary:
+      "Browse products scoped to the user's selected address country (or explicit zipcode/country/radius filter)",
   })
-  findAll(@Query() query: ProductQueryDto) {
-    return this.productsService.findAll(query);
+  findAll(@Query() query: ProductQueryDto, @Request() req?: any) {
+    return this.productsService.findAll(query, req?.user?.id ?? null);
   }
 
   @Get("products/:id")

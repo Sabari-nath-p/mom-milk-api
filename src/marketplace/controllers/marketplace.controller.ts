@@ -19,6 +19,7 @@ import {
   ApiQuery,
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
+import { OptionalJwtAuthGuard } from "../../auth/guards/optional-jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { MarketplaceService } from "../services/marketplace.service";
 import {
@@ -42,15 +43,25 @@ export class MarketplaceController {
     return intValue > 0 ? intValue : fallback;
   }
 
+  private parseOptionalPositiveInt(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return undefined;
+    const intValue = Math.floor(parsed);
+    return intValue > 0 ? intValue : undefined;
+  }
+
   // ─── Public: Browse ───────────────────────────────────────────────────────
 
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @Get("listings")
   @ApiOperation({
     summary:
-      "Browse active marketplace listings including applicable vendor products (filter by category, condition, location, isFromVendor)",
+      "Browse active marketplace listings and vendor products scoped to the selected address country (or explicit zipcode/country filter)",
   })
-  browse(@Query() query: ListingQueryDto) {
-    return this.marketplaceService.browse(query);
+  browse(@Query() query: ListingQueryDto, @Request() req?: any) {
+    return this.marketplaceService.browse(query, req?.user?.id ?? null);
   }
 
   @Get("currency")
@@ -67,6 +78,8 @@ export class MarketplaceController {
     return this.marketplaceService.getCurrencyByZipcode(zipcode ?? "");
   }
 
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @Get("vendor-products/:id")
   @ApiOperation({
     summary: "Get vendor product details by ID for marketplace users",
@@ -75,15 +88,35 @@ export class MarketplaceController {
   @ApiQuery({
     name: "zipcode",
     required: false,
-    description: "Your zipcode to compute distance",
+    description: "Your zipcode/pincode to compute distance",
+  })
+  @ApiQuery({
+    name: "pincode",
+    required: false,
+    description: "Alias for zipcode",
+  })
+  @ApiQuery({
+    name: "addressId",
+    required: false,
+    description: "Saved address ID for authenticated user distance lookup",
   })
   getVendorProductDetail(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
+    @Query("pincode") pincode?: string,
+    @Query("addressId") addressId?: string,
+    @Request() req?: any,
   ) {
-    return this.marketplaceService.getVendorProductDetail(id, zipcode);
+    return this.marketplaceService.getVendorProductDetail(id, {
+      zipcode,
+      pincode,
+      addressId: this.parseOptionalPositiveInt(addressId),
+      userId: req?.user?.id ?? null,
+    });
   }
 
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @Get("listings/:id")
   @ApiOperation({
     summary:
@@ -98,13 +131,29 @@ export class MarketplaceController {
     description:
       "Set to true when fetching details for a vendor e-commerce product from /marketplace/listings",
   })
+  @ApiQuery({
+    name: "pincode",
+    required: false,
+    description: "Alias for zipcode",
+  })
+  @ApiQuery({
+    name: "addressId",
+    required: false,
+    description: "Saved address ID for authenticated user distance lookup",
+  })
   getOne(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
     @Query("isFromVendor") isFromVendor?: string,
+    @Query("pincode") pincode?: string,
+    @Query("addressId") addressId?: string,
+    @Request() req?: any,
   ) {
     return this.marketplaceService.getOne(id, {
       zipcode,
+      pincode,
+      addressId: this.parseOptionalPositiveInt(addressId),
+      userId: req?.user?.id ?? null,
       isFromVendor: isFromVendor === "true" || isFromVendor === "1",
     });
   }

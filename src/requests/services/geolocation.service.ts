@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  UnauthorizedException,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { CreateZipCodeDto, UpdateZipCodeDto } from "../dto/request.dto";
@@ -11,6 +12,11 @@ import csv = require("csv-parser");
 import * as XLSX from "xlsx";
 import { Client, AddressType } from "@googlemaps/google-maps-services-js";
 import { ConfigService } from "@nestjs/config";
+import {
+  CurrencyDescriptor,
+  currencyFromCountry,
+  normalizeCountryCode,
+} from "../../common/location.util";
 
 export interface ZipCodeData {
   country: string;
@@ -18,6 +24,27 @@ export interface ZipCodeData {
   placeName: string;
   latitude: number;
   longitude: number;
+}
+
+export interface ResolvedZipLocation {
+  zipcode: string;
+  country: string | null;
+  countryCode: string | null;
+  placeName: string | null;
+  latitude: number | null;
+  longitude: number | null;
+}
+
+export interface ResolvedBrowseLocation {
+  source: "addressId" | "query" | "selectedAddress" | "userProfile" | "none";
+  addressId: number | null;
+  zipcode: string | null;
+  country: string | null;
+  countryCode: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  placeName: string | null;
+  currency: CurrencyDescriptor;
 }
 
 @Injectable()
@@ -190,6 +217,196 @@ export class GeolocationService {
       console.error("Error fetching from Google Geocoding API:", errMessage);
       return null;
     }
+  }
+
+  /**
+   * Resolve normalized country, coordinates, and place name from a postal/zipcode.
+   */
+  async resolveZipLocation(
+    zipcode: string,
+    options?: {
+      allowExternalLookup?: boolean;
+      fallbackCountry?: string | null;
+    },
+  ): Promise<ResolvedZipLocation> {
+    const trimmed = zipcode.trim();
+    const coords = trimmed
+      ? await this.getZipCodeCoordinates(trimmed, {
+          allowExternalLookup: options?.allowExternalLookup ?? true,
+        })
+      : null;
+
+    const rawCountry = coords?.country ?? options?.fallbackCountry?.trim() ?? null;
+    const countryCode = normalizeCountryCode(rawCountry);
+
+    return {
+      zipcode: trimmed,
+      country: rawCountry,
+      countryCode,
+      placeName: coords?.placeName ?? null,
+      latitude: coords?.latitude ?? null,
+      longitude: coords?.longitude ?? null,
+    };
+  }
+
+  /**
+   * Resolve active browse location from explicit addressId/zipcode/pincode,
+   * else the authenticated user's selected UserAddress (fallback: User.zipcode).
+   */
+  async resolveBrowseLocation(params: {
+    userId?: number | null;
+    addressId?: number;
+    zipcode?: string;
+    pincode?: string;
+    country?: string;
+  }): Promise<ResolvedBrowseLocation> {
+    const explicitZipcode =
+      params.zipcode?.trim() || params.pincode?.trim() || undefined;
+    const explicitCountry = params.country?.trim() || undefined;
+
+    let selectedAddress: {
+      id: number;
+      zipcode: string;
+      country: string | null;
+    } | null = null;
+    let effectiveZipcode: string | undefined = explicitZipcode;
+    let source: ResolvedBrowseLocation["source"] = explicitZipcode
+      ? "query"
+      : "none";
+
+    if (params.addressId !== undefined) {
+      if (!params.userId) {
+        throw new UnauthorizedException(
+          "Authentication is required when specifying addressId",
+        );
+      }
+      const address = this.prisma.userAddress?.findFirst
+        ? await this.prisma.userAddress.findFirst({
+            where: { id: params.addressId, userId: params.userId },
+            select: { id: true, zipcode: true, country: true },
+          })
+        : null;
+      if (!address) {
+        throw new NotFoundException("Selected address not found");
+      }
+      selectedAddress = address;
+      effectiveZipcode = explicitZipcode ?? address.zipcode;
+      source = "addressId";
+    } else if (!explicitZipcode && params.userId) {
+      const address = this.prisma.userAddress?.findFirst
+        ? await this.prisma.userAddress.findFirst({
+            where: { userId: params.userId },
+            orderBy: [
+              { isDefault: "desc" },
+              { updatedAt: "desc" },
+              { createdAt: "desc" },
+            ],
+            select: { id: true, zipcode: true, country: true },
+          })
+        : null;
+      if (address) {
+        selectedAddress = address;
+        effectiveZipcode = address.zipcode;
+        source = "selectedAddress";
+      } else {
+        const user = this.prisma.user?.findUnique
+          ? await this.prisma.user.findUnique({
+              where: { id: params.userId },
+              select: { zipcode: true },
+            })
+          : null;
+        if (user?.zipcode?.trim()) {
+          effectiveZipcode = user.zipcode.trim();
+          source = "userProfile";
+        }
+      }
+    }
+
+    if (!effectiveZipcode && !explicitCountry) {
+      return {
+        source: "none",
+        addressId: null,
+        zipcode: null,
+        country: null,
+        countryCode: null,
+        latitude: null,
+        longitude: null,
+        placeName: null,
+        currency: currencyFromCountry(null),
+      };
+    }
+
+    if (effectiveZipcode) {
+      const zipInfo = await this.resolveZipLocation(effectiveZipcode, {
+        fallbackCountry: selectedAddress?.country,
+      });
+      const resolvedCountry = explicitCountry ?? zipInfo.country;
+      const resolvedCountryCode =
+        normalizeCountryCode(explicitCountry) ?? zipInfo.countryCode;
+
+      return {
+        source,
+        addressId: selectedAddress?.id ?? null,
+        zipcode: zipInfo.zipcode,
+        country: resolvedCountry,
+        countryCode: resolvedCountryCode,
+        latitude: zipInfo.latitude,
+        longitude: zipInfo.longitude,
+        placeName: zipInfo.placeName,
+        currency: currencyFromCountry(resolvedCountryCode ?? resolvedCountry),
+      };
+    }
+
+    const countryCode = normalizeCountryCode(explicitCountry);
+    return {
+      source: "query",
+      addressId: null,
+      zipcode: null,
+      country: explicitCountry ?? null,
+      countryCode,
+      latitude: null,
+      longitude: null,
+      placeName: null,
+      currency: currencyFromCountry(countryCode ?? explicitCountry),
+    };
+  }
+
+  /**
+   * Given a distinct list of active listing/product zipcodes, return those matching targetCountryCode
+   * using an indexed IN lookup rather than scanning the entire zip_codes table.
+   */
+  async filterZipcodesByCountry(
+    candidateZipcodes: string[],
+    targetCountryCode: string,
+    exactZipcode?: string | null,
+  ): Promise<string[]> {
+    const normalizedTarget = normalizeCountryCode(targetCountryCode);
+    const uniqueCandidates = Array.from(
+      new Set(
+        candidateZipcodes.map((z) => z?.trim()).filter(Boolean) as string[],
+      ),
+    );
+    if (!normalizedTarget || uniqueCandidates.length === 0) {
+      return [];
+    }
+
+    const zipRows = this.prisma.zipCode?.findMany
+      ? await this.prisma.zipCode.findMany({
+          where: { zipcode: { in: uniqueCandidates } },
+          select: { zipcode: true, country: true },
+        })
+      : [];
+
+    const countryByZip = new Map<string, string | null>();
+    for (const row of zipRows) {
+      countryByZip.set(row.zipcode, normalizeCountryCode(row.country));
+    }
+
+    const trimmedExact = exactZipcode?.trim() || null;
+    return uniqueCandidates.filter((zip) => {
+      if (trimmedExact && zip === trimmedExact) return true;
+      return countryByZip.get(zip) === normalizedTarget;
+    });
   }
 
   /**

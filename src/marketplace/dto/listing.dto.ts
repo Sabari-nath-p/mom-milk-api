@@ -212,11 +212,29 @@ export class ListingQueryDto {
   @IsEnum(MarketplaceCondition)
   condition?: MarketplaceCondition;
 
-  @ApiPropertyOptional({ description: "Center zipcode for geo-filtering" })
+  @ApiPropertyOptional({ description: "Saved user address ID to use for location/country filtering" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsInt()
+  addressId?: number;
+
+  @ApiPropertyOptional({ description: "Center zipcode / pincode for location/country filtering" })
   @IsOptional()
   @Transform(emptyToUndefined)
   @IsString()
   zipcode?: string;
+
+  @ApiPropertyOptional({ description: "Alias for zipcode (Indian pincode support)" })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  pincode?: string;
+
+  @ApiPropertyOptional({ description: "Optional country override (e.g. India, IN, US)" })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  country?: string;
 
   @ApiPropertyOptional({
     description: "Radius in km (used with zipcode for filtering). Omit to return all listings.",

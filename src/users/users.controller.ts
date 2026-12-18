@@ -8,6 +8,7 @@ import {
   Delete,
   ParseIntPipe,
   Query,
+  Request,
   UseGuards,
   UseInterceptors,
   UploadedFile,
@@ -27,14 +28,20 @@ import {
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { UsersService } from "./users.service";
+import { UserAddressesService } from "./user-addresses.service";
 import { UploadsService } from "../uploads/uploads.service";
 import { CreateUserDto, UpdateUserDto, UserType } from "./dto/user.dto";
+import {
+  CreateUserAddressDto,
+  UpdateUserAddressDto,
+} from "./dto/address.dto";
 
 @ApiTags("users")
 @Controller("users")
 export class UsersController {
   constructor(
     private readonly usersService: UsersService,
+    private readonly userAddressesService: UserAddressesService,
     private readonly uploadsService: UploadsService,
   ) {}
 
@@ -160,6 +167,107 @@ export class UsersController {
   @ApiResponse({ status: 200, description: "Buyer activity retrieved successfully" })
   getBuyerRecentActivity(@Param("id", ParseIntPipe) id: number) {
     return this.usersService.getBuyerRecentActivity(id);
+  }
+
+  // ─── User Multiple Addresses (Static routes MUST precede :id routes) ─────
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Get("addresses")
+  @ApiOperation({
+    summary: "List all saved addresses for the authenticated user",
+  })
+  getMyAddresses(@Request() req) {
+    return this.userAddressesService.listMyAddresses(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Get("addresses/selected")
+  @ApiOperation({
+    summary:
+      "Get the currently selected address and resolved country/currency for the authenticated user",
+  })
+  getSelectedAddress(@Request() req) {
+    return this.userAddressesService.getSelectedAddress(req.user.id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Get("addresses/:addressId")
+  @ApiOperation({ summary: "Get a saved address by ID for the current user" })
+  @ApiParam({ name: "addressId", type: Number })
+  getAddressById(
+    @Request() req,
+    @Param("addressId", ParseIntPipe) addressId: number,
+  ) {
+    return this.userAddressesService.getAddressById(req.user.id, addressId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Post("addresses")
+  @ApiOperation({
+    summary: "Create a new saved address for the authenticated user",
+  })
+  createAddress(@Request() req, @Body() dto: CreateUserAddressDto) {
+    return this.userAddressesService.createAddress(req.user.id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Patch("addresses/:addressId")
+  @ApiOperation({ summary: "Update a saved address for the authenticated user" })
+  @ApiParam({ name: "addressId", type: Number })
+  updateAddress(
+    @Request() req,
+    @Param("addressId", ParseIntPipe) addressId: number,
+    @Body() dto: UpdateUserAddressDto,
+  ) {
+    return this.userAddressesService.updateAddress(
+      req.user.id,
+      addressId,
+      dto,
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Patch("addresses/:addressId/select")
+  @ApiOperation({
+    summary:
+      "Select an address as the active/default location for marketplace & products",
+  })
+  @ApiParam({ name: "addressId", type: Number })
+  selectAddress(
+    @Request() req,
+    @Param("addressId", ParseIntPipe) addressId: number,
+  ) {
+    return this.userAddressesService.selectAddress(req.user.id, addressId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Patch("addresses/:addressId/default")
+  @ApiOperation({ summary: "Alias to mark a saved address as active/default" })
+  @ApiParam({ name: "addressId", type: Number })
+  setDefaultAddress(
+    @Request() req,
+    @Param("addressId", ParseIntPipe) addressId: number,
+  ) {
+    return this.userAddressesService.selectAddress(req.user.id, addressId);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Delete("addresses/:addressId")
+  @ApiOperation({ summary: "Delete a saved address for the authenticated user" })
+  @ApiParam({ name: "addressId", type: Number })
+  deleteAddress(
+    @Request() req,
+    @Param("addressId", ParseIntPipe) addressId: number,
+  ) {
+    return this.userAddressesService.deleteAddress(req.user.id, addressId);
   }
 
   @Get(":id")

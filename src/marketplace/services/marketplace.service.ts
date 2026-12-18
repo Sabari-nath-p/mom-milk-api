@@ -5,7 +5,15 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
-import { GeolocationService } from "../../requests/services/geolocation.service";
+import {
+  GeolocationService,
+  ResolvedBrowseLocation,
+} from "../../requests/services/geolocation.service";
+import {
+  DEFAULT_CURRENCY,
+  currencyFromCountry,
+  normalizeCountryCode,
+} from "../../common/location.util";
 import {
   CreateListingDto,
   UpdateListingDto,
@@ -46,52 +54,7 @@ function deserializeListingArrays(listing: any) {
 }
 
 // ─── Currency helpers ────────────────────────────────────────────────────────
-
-const DEFAULT_CURRENCY = { symbol: "$", code: "USD" };
-
-/** Map a ZipCode table `country` string to a currency descriptor. */
-function currencyFromCountry(country: string | null | undefined): {
-  symbol: string;
-  code: string;
-} {
-  if (!country) return DEFAULT_CURRENCY;
-  const c = country.trim().toLowerCase();
-  if (c === "india" || c === "in" || c === "ind")
-    return { symbol: "₹", code: "INR" };
-  if (
-    c === "united states" ||
-    c === "united states of america" ||
-    c === "us" ||
-    c === "usa"
-  )
-    return { symbol: "$", code: "USD" };
-  if (c === "united arab emirates" || c === "uae" || c === "ae")
-    return { symbol: "AED", code: "AED" };
-  if (c === "united kingdom" || c === "uk" || c === "gb" || c === "great britain")
-    return { symbol: "£", code: "GBP" };
-  if (c === "canada" || c === "ca") return { symbol: "CA$", code: "CAD" };
-  if (c === "australia" || c === "au") return { symbol: "A$", code: "AUD" };
-  return DEFAULT_CURRENCY;
-}
-
-function normalizeCountryName(country: string | null | undefined): string | null {
-  if (!country) return null;
-  const c = country.trim().toLowerCase();
-  if (c === "india" || c === "in" || c === "ind") return "IN";
-  if (
-    c === "united states" ||
-    c === "united states of america" ||
-    c === "us" ||
-    c === "usa"
-  )
-    return "US";
-  if (c === "united arab emirates" || c === "uae" || c === "ae") return "AE";
-  if (c === "united kingdom" || c === "uk" || c === "gb" || c === "great britain")
-    return "GB";
-  if (c === "canada" || c === "ca") return "CA";
-  if (c === "australia" || c === "au") return "AU";
-  return c.toUpperCase();
-}
+// Shared via ../../common/location.util (currencyFromCountry, normalizeCountryCode)
 
 function extractProductCategory(category: unknown): string | null {
   if (typeof category === "string") return category.trim() || null;
@@ -494,7 +457,78 @@ export class MarketplaceService {
     return this.prisma.marketplaceListing.delete({ where: { id: listingId } });
   }
 
-  async getVendorProductDetail(productId: number, queryZipcode?: string) {
+  private async resolveEffectiveLocation(params: {
+    userId?: number | null;
+    addressId?: number;
+    zipcode?: string;
+    pincode?: string;
+    country?: string;
+  }): Promise<ResolvedBrowseLocation> {
+    if (this.geoService?.resolveBrowseLocation) {
+      return this.geoService.resolveBrowseLocation(params);
+    }
+
+    const explicitZip =
+      params.zipcode?.trim() || params.pincode?.trim() || undefined;
+    const explicitCountry = params.country?.trim() || undefined;
+    if (!explicitZip && !explicitCountry) {
+      return {
+        source: "none",
+        addressId: null,
+        zipcode: null,
+        country: null,
+        countryCode: null,
+        latitude: null,
+        longitude: null,
+        placeName: null,
+        currency: currencyFromCountry(null),
+      };
+    }
+
+    const qc =
+      explicitZip && this.geoService?.getZipCodeCoordinates
+        ? await this.geoService.getZipCodeCoordinates(explicitZip, {
+            allowExternalLookup: false,
+          })
+        : null;
+    const resolvedCountry = explicitCountry ?? qc?.country ?? null;
+    const countryCode = normalizeCountryCode(resolvedCountry);
+    return {
+      source: "query",
+      addressId: null,
+      zipcode: explicitZip ?? null,
+      country: resolvedCountry,
+      countryCode,
+      latitude: qc?.latitude ?? null,
+      longitude: qc?.longitude ?? null,
+      placeName: qc?.placeName ?? null,
+      currency: currencyFromCountry(countryCode ?? resolvedCountry),
+    };
+  }
+
+  async getVendorProductDetail(
+    productId: number,
+    optionsOrZipcode?:
+      | string
+      | {
+          zipcode?: string;
+          pincode?: string;
+          addressId?: number;
+          userId?: number | null;
+        },
+  ) {
+    const options =
+      typeof optionsOrZipcode === "string"
+        ? { zipcode: optionsOrZipcode }
+        : (optionsOrZipcode ?? {});
+    const resolvedLoc = await this.resolveEffectiveLocation({
+      userId: options.userId,
+      addressId: options.addressId,
+      zipcode: options.zipcode,
+      pincode: options.pincode,
+    });
+    const queryZipcode = resolvedLoc.zipcode;
+
     const product = await this.prisma.ecomProduct.findUnique({
       where: { id: productId },
       include: {
@@ -610,6 +644,9 @@ export class MarketplaceService {
       | string
       | {
           zipcode?: string;
+          pincode?: string;
+          addressId?: number;
+          userId?: number | null;
           isFromVendor?: boolean;
         },
   ) {
@@ -619,10 +656,16 @@ export class MarketplaceService {
         : (optionsOrZipcode ?? {});
 
     if (options.isFromVendor === true) {
-      return this.getVendorProductDetail(listingId, options.zipcode);
+      return this.getVendorProductDetail(listingId, options);
     }
 
-    const queryZipcode = options.zipcode;
+    const resolvedLoc = await this.resolveEffectiveLocation({
+      userId: options.userId,
+      addressId: options.addressId,
+      zipcode: options.zipcode,
+      pincode: options.pincode,
+    });
+    const queryZipcode = resolvedLoc.zipcode;
     const listing = await this.prisma.marketplaceListing.findUnique({
       where: { id: listingId },
       include: {
@@ -650,12 +693,15 @@ export class MarketplaceService {
     return enrichListing(listing, distanceKm, currency);
   }
 
-  async browse(query: ListingQueryDto) {
+  async browse(query: ListingQueryDto, userId?: number | null) {
     const {
       search,
       category,
       condition,
+      addressId,
       zipcode,
+      pincode,
+      country,
       radiusKm,
       minPrice,
       maxPrice,
@@ -671,30 +717,37 @@ export class MarketplaceService {
       skip,
     } = this.normalizePagination(page, limit);
 
-    // ── Geo setup ──────────────────────────────────────────────────────────────
-    // zipcodeFilter: applies to local P2P listings when zipcode + radiusKm are provided.
+    // ── Geo setup (selected user address / explicit zipcode / country) ─────────
+    const location = await this.resolveEffectiveLocation({
+      userId,
+      addressId,
+      zipcode,
+      pincode,
+      country,
+    });
+    const effectiveZipcode = location.zipcode;
+    const queryCountry = location.countryCode;
+    const queryCoords =
+      location.latitude !== null && location.longitude !== null
+        ? { lat: location.latitude, lon: location.longitude }
+        : null;
+
     let zipcodeFilter: string[] | undefined;
-    let queryCoords: { lat: number; lon: number } | null = null;
-    let queryCountry: string | null = null;
-
-    if (zipcode) {
-      const qc = await this.geoService.getZipCodeCoordinates(zipcode, {
-        allowExternalLookup: false,
-      });
-      if (qc) {
-        queryCoords = { lat: qc.latitude, lon: qc.longitude };
-        queryCountry = normalizeCountryName(qc.country);
-      }
-
-      // Only apply radius filter when radiusKm is explicitly supplied
-      if (radiusKm !== undefined) {
-        const nearby = await this.geoService.findNearbyZipCodes(
-          zipcode,
-          radiusKm,
-        );
-        zipcodeFilter = nearby.map((z) => z.zipcode);
-      }
+    if (effectiveZipcode && radiusKm !== undefined) {
+      const nearby = await this.geoService.findNearbyZipCodes(
+        effectiveZipcode,
+        radiusKm,
+      );
+      zipcodeFilter = nearby.map((z) => z.zipcode);
     }
+
+    const enforceCountryOrExactZip =
+      Boolean(queryCountry) ||
+      Boolean(effectiveZipcode && location.source !== "userProfile");
+    const exactZipOnlyFallback =
+      radiusKm === undefined &&
+      !queryCountry &&
+      Boolean(effectiveZipcode && location.source !== "userProfile");
 
     // ── DB-level sort (price / newest) ─────────────────────────────────────────
     let p2pOrderBy: any = { createdAt: "desc" };
@@ -730,6 +783,7 @@ export class MarketplaceService {
       ...(condition && { condition }),
       ...(zipcodeFilter &&
         zipcodeFilter.length > 0 && { zipcode: { in: zipcodeFilter } }),
+      ...(exactZipOnlyFallback && effectiveZipcode && { zipcode: effectiveZipcode }),
       ...(isFeatured !== undefined && { isFeatured }),
       ...(priceRangeFilter && { price: priceRangeFilter }),
       ...(search && {
@@ -743,6 +797,7 @@ export class MarketplaceService {
     const vendorWhere: any = {
       isActive: true,
       vendor: { isActive: true },
+      ...(exactZipOnlyFallback && effectiveZipcode && { zipcode: effectiveZipcode }),
       ...(priceRangeFilter && { basePrice: priceRangeFilter }),
       ...(search && {
         OR: [
@@ -758,6 +813,7 @@ export class MarketplaceService {
     const needsInMemoryFiltering =
       Boolean(isDistanceSort && queryCoords) ||
       Boolean(category && includeVendorProducts) ||
+      Boolean(queryCountry) ||
       Boolean(zipcodeFilter && queryCountry && includeVendorProducts);
     const mergedTopK = skip + safeLimit;
 
@@ -868,15 +924,29 @@ export class MarketplaceService {
 
     const zipcodeSet =
       zipcodeFilter && zipcodeFilter.length > 0 ? new Set(zipcodeFilter) : null;
+
+    const matchesCountryZip = (itemZip?: string | null): boolean => {
+      if (effectiveZipcode && itemZip && itemZip === effectiveZipcode) {
+        return true;
+      }
+      if (!queryCountry) {
+        return !enforceCountryOrExactZip;
+      }
+      const zd = itemZip ? zipDataMap.get(itemZip) : undefined;
+      return normalizeCountryCode(zd?.country) === queryCountry;
+    };
+
+    const countryScopedP2P =
+      zipcodeFilter === undefined && enforceCountryOrExactZip
+        ? p2pListings.filter((listing) => matchesCountryZip(listing.zipcode))
+        : p2pListings;
+
     const countryScopedVendors =
-      zipcodeFilter !== undefined && queryCountry
+      enforceCountryOrExactZip
         ? applicableVendorProducts.filter((product) => {
             const pZip = product.zipcode ?? product.vendor?.zipcode;
             if (zipcodeSet && pZip && zipcodeSet.has(pZip)) return true;
-            const zd = pZip ? zipDataMap.get(pZip) : undefined;
-            const prodCountry = normalizeCountryName(zd?.country);
-            // Keep vendor products matching buyer's country or without country metadata
-            return !prodCountry || prodCountry === queryCountry;
+            return matchesCountryZip(pZip);
           })
         : applicableVendorProducts;
 
@@ -892,7 +962,7 @@ export class MarketplaceService {
       );
     };
 
-    const enrichedP2P = p2pListings.map((listing) => {
+    const enrichedP2P = countryScopedP2P.map((listing) => {
       const distanceKm = computeDist(listing.zipcode);
       const zipData = zipDataMap.get(listing.zipcode ?? "");
       const currency = currencyFromCountry(zipData?.country);
@@ -955,6 +1025,18 @@ export class MarketplaceService {
       : p2pCount + vendorCount;
     const pageItems = merged.slice(skip, skip + safeLimit);
 
+    const locationInfo =
+      location.source !== "none"
+        ? {
+            source: location.source,
+            addressId: location.addressId,
+            zipcode: location.zipcode,
+            country: location.country,
+            countryCode: location.countryCode,
+            currency: location.currency,
+          }
+        : null;
+
     return {
       data: pageItems,
       pagination: {
@@ -965,6 +1047,7 @@ export class MarketplaceService {
         hasNextPage: safePage < Math.ceil(total / safeLimit),
         hasPreviousPage: safePage > 1,
       },
+      location: locationInfo,
     };
   }
 

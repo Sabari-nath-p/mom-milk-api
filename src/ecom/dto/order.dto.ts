@@ -37,6 +37,15 @@ export class PlaceOrderDto {
   @IsString()
   shippingAddress?: string;
 
+  @ApiPropertyOptional({
+    description:
+      "Saved user address ID to use for delivery details (defaults to the user's selected address when shipping fields are omitted)",
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  addressId?: number;
+
   @ApiPropertyOptional({ description: "Delivery zipcode" })
   @IsOptional()
   @IsString()

@@ -186,13 +186,16 @@ export class EcomProductsService {
     return product;
   }
 
-  async findAll(query: ProductQueryDto) {
+  async findAll(query: ProductQueryDto, userId?: number | null) {
     const {
       search,
       category,
       vendorId,
+      addressId,
       zipcode,
-      radiusKm = 50,
+      pincode,
+      country,
+      radiusKm,
       minPrice,
       maxPrice,
       page = 1,
@@ -202,22 +205,32 @@ export class EcomProductsService {
     const term = search?.trim();
     const categoryTerm = category?.trim();
 
-    // Build location filter
-    let zipcodeFilter: string[] | undefined;
-    if (zipcode) {
-      const nearby = await this.geoService.findNearbyZipCodes(
-        zipcode,
-        radiusKm,
-      );
-      zipcodeFilter = nearby.map((z) => z.zipcode);
-      if (zipcodeFilter.length === 0) return this.emptyPage(page, limit);
-    }
+    const location = this.geoService?.resolveBrowseLocation
+      ? await this.geoService.resolveBrowseLocation({
+          userId,
+          addressId,
+          zipcode,
+          pincode,
+          country,
+        })
+      : null;
 
-    const where: any = {
+    const locationInfo =
+      location && location.source !== "none"
+        ? {
+            source: location.source,
+            addressId: location.addressId,
+            zipcode: location.zipcode,
+            country: location.country,
+            countryCode: location.countryCode,
+            currency: location.currency,
+          }
+        : null;
+
+    const baseWhere: any = {
       isActive: true,
       ...(categoryTerm && { category: categoryTerm }),
       ...(vendorId && { vendorId }),
-      ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
       ...(minPrice !== undefined || maxPrice !== undefined
         ? {
             basePrice: {
@@ -234,6 +247,52 @@ export class EcomProductsService {
           { category: { contains: term } },
         ],
       }),
+    };
+
+    // Build location filter:
+    // 1. Explicit radiusKm around effective zipcode -> nearby zipcodes within radius
+    // 2. Selected address / explicit zipcode/country without radius -> all products in that country
+    let zipcodeFilter: string[] | undefined;
+    const effectiveZipcode = location
+      ? location.zipcode
+      : (zipcode?.trim() || pincode?.trim() || null);
+
+    if (effectiveZipcode && radiusKm !== undefined) {
+      const nearby = await this.geoService.findNearbyZipCodes(
+        effectiveZipcode,
+        radiusKm,
+      );
+      zipcodeFilter = nearby.map((z) => z.zipcode);
+      if (zipcodeFilter.length === 0) {
+        return this.emptyPage(page, limit, locationInfo);
+      }
+    } else if (location?.countryCode && this.geoService?.filterZipcodesByCountry) {
+      const activeZipRows = await this.prisma.ecomProduct.findMany({
+        where: baseWhere,
+        select: { zipcode: true },
+        distinct: ["zipcode"],
+      });
+      const candidateZips = (activeZipRows as any[])
+        .map((row) => row.zipcode)
+        .filter(Boolean);
+      zipcodeFilter = await this.geoService.filterZipcodesByCountry(
+        candidateZips,
+        location.countryCode,
+        location.zipcode,
+      );
+      if (zipcodeFilter.length === 0) {
+        return this.emptyPage(page, limit, locationInfo);
+      }
+    } else if (
+      effectiveZipcode &&
+      (!location || location.source !== "userProfile")
+    ) {
+      zipcodeFilter = [effectiveZipcode];
+    }
+
+    const where: any = {
+      ...baseWhere,
+      ...(zipcodeFilter && { zipcode: { in: zipcodeFilter } }),
     };
 
     const [products, total] = await Promise.all([
@@ -266,6 +325,7 @@ export class EcomProductsService {
         hasNextPage: page < Math.ceil(total / limit),
         hasPreviousPage: page > 1,
       },
+      location: locationInfo,
     };
   }
 
@@ -509,7 +569,7 @@ export class EcomProductsService {
     return this.prisma.ecomProductImage.delete({ where: { id: imageId } });
   }
 
-  private emptyPage(page: number, limit: number) {
+  private emptyPage(page: number, limit: number, location: any = null) {
     return {
       data: [],
       pagination: {
@@ -520,6 +580,7 @@ export class EcomProductsService {
         hasNextPage: false,
         hasPreviousPage: false,
       },
+      location,
     };
   }
 }
