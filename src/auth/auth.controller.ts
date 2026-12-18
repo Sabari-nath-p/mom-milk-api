@@ -79,7 +79,9 @@ export class AuthController {
   }
 
   @Post("complete-profile")
-  @ApiOperation({ summary: "Complete user profile for new users" })
+  @ApiOperation({
+    summary: "Complete user profile for new users (with optional saved address(es))",
+  })
   @ApiResponse({
     status: 201,
     description: "Profile completed successfully",

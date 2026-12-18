@@ -29,6 +29,8 @@ import {
 import { PasswordUtil } from "./utils/password.util";
 import { UserType } from "@prisma/client";
 import { NotificationsService } from "../notifications/notifications.service";
+import { UserAddressesService } from "../users/user-addresses.service";
+import { CreateUserAddressDto } from "../users/dto/address.dto";
 
 @Injectable()
 export class AuthService {
@@ -43,7 +45,36 @@ export class AuthService {
     private firebaseService: FirebaseService,
     private geolocationService: GeolocationService,
     private notificationsService: NotificationsService,
+    private userAddressesService: UserAddressesService,
   ) {}
+
+  private collectAddressInputs(
+    dto: Partial<CompleteProfileDto>,
+  ): CreateUserAddressDto[] {
+    const items: CreateUserAddressDto[] = [];
+    if (Array.isArray(dto.addresses) && dto.addresses.length > 0) {
+      items.push(...dto.addresses);
+    }
+    if (dto.address) {
+      items.push(dto.address);
+    }
+    if (items.length === 0 && dto.addressLine1?.trim()) {
+      items.push({
+        label: dto.label,
+        recipientName: dto.name,
+        phone: dto.phone,
+        addressLine1: dto.addressLine1,
+        addressLine2: dto.addressLine2,
+        city: dto.city,
+        state: dto.state,
+        zipcode: dto.zipcode,
+        pincode: dto.pincode,
+        country: dto.country,
+        isDefault: true,
+      });
+    }
+    return items;
+  }
 
   async sendOtp(sendOtpDto: SendOtpDto): Promise<OtpResponseDto> {
     const { email } = sendOtpDto;
@@ -125,6 +156,11 @@ export class AuthService {
     // Check if user exists
     const existingUser = await this.prisma.user.findUnique({
       where: { email },
+      include: {
+        addresses: {
+          orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+        },
+      },
     });
 
     if (existingUser) {
@@ -173,16 +209,43 @@ export class AuthService {
       throw new ConflictException("User already exists with this email");
     }
 
+    const explicitZipcode =
+      completeProfileDto.zipcode?.trim() ||
+      completeProfileDto.pincode?.trim() ||
+      undefined;
+
+    const addressInputs = this.collectAddressInputs(completeProfileDto);
+    const preparedAddresses =
+      addressInputs.length > 0
+        ? await this.userAddressesService.prepareAddressesForCreation(
+            addressInputs,
+            {
+              recipientName: completeProfileDto.name,
+              phone: completeProfileDto.phone,
+              fallbackZipcode: explicitZipcode,
+              defaultToFirst: true,
+            },
+          )
+        : null;
+
+    const primaryZipcode =
+      explicitZipcode || preparedAddresses?.selectedZipcode || "";
+    if (!primaryZipcode) {
+      throw new BadRequestException(
+        "zipcode (or pincode / an address with zipcode) is required",
+      );
+    }
+
     // Fetch coordinates for the zipcode (this will auto-save to DB if needed)
     // If it fails or returns null, we can proceed but location features might be limited
     let coordinates = null;
     try {
       coordinates = await this.geolocationService.getZipCodeCoordinates(
-        completeProfileDto.zipcode,
+        primaryZipcode,
       );
     } catch (geoError) {
       console.warn(
-        `Failed to fetch coordinates for zipcode ${completeProfileDto.zipcode}:`,
+        `Failed to fetch coordinates for zipcode ${primaryZipcode}:`,
         geoError,
       );
       // Continue with profile creation even if geolocation fails
@@ -191,11 +254,11 @@ export class AuthService {
     // If coordinates not found (neither in DB nor Google API), report it
     if (!coordinates) {
       console.log(
-        `Zipcode ${completeProfileDto.zipcode} not found. Sending report to admin.`,
+        `Zipcode ${primaryZipcode} not found. Sending report to admin.`,
       );
       // Don't await this to avoid blocking the user response
       this.mailService
-        .sendZipcodeNotFoundEmail(completeProfileDto.zipcode, email)
+        .sendZipcodeNotFoundEmail(primaryZipcode, email)
         .catch((err) =>
           console.error("Failed to send missing zipcode report:", err),
         );
@@ -206,7 +269,7 @@ export class AuthService {
       name: completeProfileDto.name,
       email,
       phone: completeProfileDto.phone,
-      zipcode: completeProfileDto.zipcode,
+      zipcode: primaryZipcode,
       userType: completeProfileDto.userType,
       isNew: false, // Set to false after profile completion
       lastLoginAt: new Date(),
@@ -250,9 +313,19 @@ export class AuthService {
       userData.profilePhoto = completeProfileDto.profilePhoto;
     }
 
+    if (preparedAddresses && preparedAddresses.rows.length > 0) {
+      userData.addresses = {
+        create: preparedAddresses.rows,
+      };
+    }
 
     const newUser = await this.prisma.user.create({
       data: userData,
+      include: {
+        addresses: {
+          orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+        },
+      },
     });
 
     // Notify nearby buyers if new user is a donor
@@ -308,7 +381,9 @@ export class AuthService {
     // Basic fields
     if (updateData.name) updatePayload.name = updateData.name;
     if (updateData.phone) updatePayload.phone = updateData.phone;
-    if (updateData.zipcode) updatePayload.zipcode = updateData.zipcode;
+    const nextZipcode =
+      updateData.zipcode?.trim() || updateData.pincode?.trim() || undefined;
+    if (nextZipcode) updatePayload.zipcode = nextZipcode;
     if (updateData.userType) updatePayload.userType = updateData.userType;
 
     // Language preference
@@ -352,10 +427,55 @@ export class AuthService {
     // Set isNew to false when user updates profile
     updatePayload.isNew = false;
 
-    const updatedUser = await this.prisma.user.update({
-      where: { id: userId },
-      data: updatePayload,
-    });
+    const addressInputs = this.collectAddressInputs(updateData);
+    const updatedUser =
+      addressInputs.length > 0
+        ? await (async () => {
+            const existingCount = await this.prisma.userAddress.count({
+              where: { userId },
+            });
+            const prepared =
+              await this.userAddressesService.prepareAddressesForCreation(
+                addressInputs,
+                {
+                  recipientName: updateData.name ?? user.name,
+                  phone: updateData.phone ?? user.phone,
+                  fallbackZipcode: nextZipcode ?? user.zipcode,
+                  defaultToFirst: existingCount === 0,
+                },
+              );
+
+            return this.prisma.$transaction(async (tx) => {
+              if (prepared.hasSelectedAddress) {
+                await tx.userAddress.updateMany({
+                  where: { userId, isDefault: true },
+                  data: { isDefault: false },
+                });
+              }
+
+              return tx.user.update({
+                where: { id: userId },
+                data: {
+                  ...updatePayload,
+                  addresses: { create: prepared.rows },
+                },
+                include: {
+                  addresses: {
+                    orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+                  },
+                },
+              });
+            });
+          })()
+        : await this.prisma.user.update({
+            where: { id: userId },
+            data: updatePayload,
+            include: {
+              addresses: {
+                orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+              },
+            },
+          });
 
     return this.generateAuthResponse(updatedUser);
   }
@@ -455,6 +575,12 @@ export class AuthService {
         userWithoutSensitiveData.tags = [];
       }
     }
+    if (Array.isArray(userWithoutSensitiveData.addresses)) {
+      userWithoutSensitiveData.addresses =
+        userWithoutSensitiveData.addresses.map((addr: any) =>
+          this.userAddressesService.formatAddress(addr),
+        );
+    }
     return userWithoutSensitiveData;
   }
 
@@ -494,6 +620,12 @@ export class AuthService {
       } catch (e) {
         userResponse.tags = [];
       }
+    }
+
+    if (Array.isArray(userResponse.addresses)) {
+      userResponse.addresses = userResponse.addresses.map((addr: any) =>
+        this.userAddressesService.formatAddress(addr),
+      );
     }
 
     return {

@@ -13,6 +13,7 @@ import {
   DEFAULT_CURRENCY,
   currencyFromCountry,
   normalizeCountryCode,
+  toPublicBrowseLocation,
 } from "../../common/location.util";
 import {
   CreateListingDto,
@@ -463,6 +464,8 @@ export class MarketplaceService {
     zipcode?: string;
     pincode?: string;
     country?: string;
+    latitude?: number;
+    longitude?: number;
   }): Promise<ResolvedBrowseLocation> {
     if (this.geoService?.resolveBrowseLocation) {
       return this.geoService.resolveBrowseLocation(params);
@@ -471,13 +474,20 @@ export class MarketplaceService {
     const explicitZip =
       params.zipcode?.trim() || params.pincode?.trim() || undefined;
     const explicitCountry = params.country?.trim() || undefined;
-    if (!explicitZip && !explicitCountry) {
+    if (
+      !explicitZip &&
+      !explicitCountry &&
+      params.latitude === undefined &&
+      params.longitude === undefined
+    ) {
       return {
         source: "none",
         addressId: null,
         zipcode: null,
+        postalCode: null,
         country: null,
         countryCode: null,
+        state: null,
         latitude: null,
         longitude: null,
         placeName: null,
@@ -494,13 +504,15 @@ export class MarketplaceService {
     const resolvedCountry = explicitCountry ?? qc?.country ?? null;
     const countryCode = normalizeCountryCode(resolvedCountry);
     return {
-      source: "query",
+      source: params.latitude !== undefined ? "coordinates" : "query",
       addressId: null,
       zipcode: explicitZip ?? null,
+      postalCode: explicitZip ?? null,
       country: resolvedCountry,
       countryCode,
-      latitude: qc?.latitude ?? null,
-      longitude: qc?.longitude ?? null,
+      state: null,
+      latitude: params.latitude ?? qc?.latitude ?? null,
+      longitude: params.longitude ?? qc?.longitude ?? null,
       placeName: qc?.placeName ?? null,
       currency: currencyFromCountry(countryCode ?? resolvedCountry),
     };
@@ -515,6 +527,8 @@ export class MarketplaceService {
           pincode?: string;
           addressId?: number;
           userId?: number | null;
+          latitude?: number;
+          longitude?: number;
         },
   ) {
     const options =
@@ -526,6 +540,8 @@ export class MarketplaceService {
       addressId: options.addressId,
       zipcode: options.zipcode,
       pincode: options.pincode,
+      latitude: options.latitude,
+      longitude: options.longitude,
     });
     const queryZipcode = resolvedLoc.zipcode;
 
@@ -586,16 +602,17 @@ export class MarketplaceService {
 
     const productZipcode = product.zipcode ?? product.vendor.zipcode ?? null;
 
-    let distanceKm: number | null = null;
-    if (queryZipcode && productZipcode) {
-      distanceKm = await this.computeDistance(queryZipcode, productZipcode);
-    }
-
     const zipData = productZipcode
       ? await this.geoService.getZipCodeCoordinates(productZipcode, {
           allowExternalLookup: false,
         })
       : null;
+
+    const distanceKm = await this.resolveDetailDistance(
+      resolvedLoc,
+      productZipcode,
+      zipData,
+    );
 
     const currency = currencyFromCountry(zipData?.country);
     const placeName = zipData?.placeName ?? product.vendor.address ?? productZipcode;
@@ -648,6 +665,8 @@ export class MarketplaceService {
           addressId?: number;
           userId?: number | null;
           isFromVendor?: boolean;
+          latitude?: number;
+          longitude?: number;
         },
   ) {
     const options =
@@ -664,8 +683,9 @@ export class MarketplaceService {
       addressId: options.addressId,
       zipcode: options.zipcode,
       pincode: options.pincode,
+      latitude: options.latitude,
+      longitude: options.longitude,
     });
-    const queryZipcode = resolvedLoc.zipcode;
     const listing = await this.prisma.marketplaceListing.findUnique({
       where: { id: listingId },
       include: {
@@ -677,16 +697,17 @@ export class MarketplaceService {
       throw new NotFoundException("Listing not found");
     }
 
-    // Compute straight-line distance if a query zipcode is provided
-    let distanceKm: number | null = null;
-    if (queryZipcode && listing.zipcode) {
-      distanceKm = await this.computeDistance(queryZipcode, listing.zipcode);
-    }
-
     // Resolve currency from listing's zipcode country
     const zipData = await this.geoService.getZipCodeCoordinates(
       listing.zipcode,
       { allowExternalLookup: false },
+    );
+
+    // Compute straight-line distance from coordinates or query zipcode
+    const distanceKm = await this.resolveDetailDistance(
+      resolvedLoc,
+      listing.zipcode,
+      zipData,
     );
     const currency = currencyFromCountry(zipData?.country);
 
@@ -702,6 +723,11 @@ export class MarketplaceService {
       zipcode,
       pincode,
       country,
+      latitude,
+      longitude,
+      lat,
+      lng,
+      lon,
       radiusKm,
       minPrice,
       maxPrice,
@@ -717,13 +743,15 @@ export class MarketplaceService {
       skip,
     } = this.normalizePagination(page, limit);
 
-    // ── Geo setup (selected user address / explicit zipcode / country) ─────────
+    // ── Geo setup (OSM reverse geocoding / selected address / zipcode / country)
     const location = await this.resolveEffectiveLocation({
       userId,
       addressId,
       zipcode,
       pincode,
       country,
+      latitude: latitude ?? lat,
+      longitude: longitude ?? lng ?? lon,
     });
     const effectiveZipcode = location.zipcode;
     const queryCountry = location.countryCode;
@@ -731,9 +759,12 @@ export class MarketplaceService {
       location.latitude !== null && location.longitude !== null
         ? { lat: location.latitude, lon: location.longitude }
         : null;
+    const isCoordinateQuery =
+      location.source === "coordinates" && queryCoords !== null;
+    const p2pCoordinateRadiusKm = isCoordinateQuery ? (radiusKm ?? 50) : null;
 
     let zipcodeFilter: string[] | undefined;
-    if (effectiveZipcode && radiusKm !== undefined) {
+    if (!isCoordinateQuery && effectiveZipcode && radiusKm !== undefined) {
       const nearby = await this.geoService.findNearbyZipCodes(
         effectiveZipcode,
         radiusKm,
@@ -743,10 +774,12 @@ export class MarketplaceService {
 
     const enforceCountryOrExactZip =
       Boolean(queryCountry) ||
+      location.source === "coordinates" ||
       Boolean(effectiveZipcode && location.source !== "userProfile");
     const exactZipOnlyFallback =
       radiusKm === undefined &&
       !queryCountry &&
+      location.source !== "coordinates" &&
       Boolean(effectiveZipcode && location.source !== "userProfile");
 
     // ── DB-level sort (price / newest) ─────────────────────────────────────────
@@ -814,6 +847,7 @@ export class MarketplaceService {
       Boolean(isDistanceSort && queryCoords) ||
       Boolean(category && includeVendorProducts) ||
       Boolean(queryCountry) ||
+      location.source === "coordinates" ||
       Boolean(zipcodeFilter && queryCountry && includeVendorProducts);
     const mergedTopK = skip + safeLimit;
 
@@ -936,20 +970,6 @@ export class MarketplaceService {
       return normalizeCountryCode(zd?.country) === queryCountry;
     };
 
-    const countryScopedP2P =
-      zipcodeFilter === undefined && enforceCountryOrExactZip
-        ? p2pListings.filter((listing) => matchesCountryZip(listing.zipcode))
-        : p2pListings;
-
-    const countryScopedVendors =
-      enforceCountryOrExactZip
-        ? applicableVendorProducts.filter((product) => {
-            const pZip = product.zipcode ?? product.vendor?.zipcode;
-            if (zipcodeSet && pZip && zipcodeSet.has(pZip)) return true;
-            return matchesCountryZip(pZip);
-          })
-        : applicableVendorProducts;
-
     const computeDist = (itemZip?: string | null): number | null => {
       if (!queryCoords || !itemZip) return null;
       const data = zipDataMap.get(itemZip);
@@ -961,6 +981,28 @@ export class MarketplaceService {
         data.lon,
       );
     };
+
+    // For P2P marketplace listings: when coordinates (lat/lon) are passed, use straight-line
+    // Haversine distance within radiusKm (default 50 km). Otherwise preserve radius or country filter.
+    const countryScopedP2P =
+      isCoordinateQuery && p2pCoordinateRadiusKm !== null
+        ? p2pListings.filter((listing) => {
+            const dist = computeDist(listing.zipcode);
+            return dist !== null && dist <= p2pCoordinateRadiusKm;
+          })
+        : zipcodeFilter === undefined && enforceCountryOrExactZip
+          ? p2pListings.filter((listing) => matchesCountryZip(listing.zipcode))
+          : p2pListings;
+
+    // For vendor products: keep OpenStreetMap / selected-address country filtering.
+    const countryScopedVendors =
+      enforceCountryOrExactZip
+        ? applicableVendorProducts.filter((product) => {
+            const pZip = product.zipcode ?? product.vendor?.zipcode;
+            if (zipcodeSet && pZip && zipcodeSet.has(pZip)) return true;
+            return matchesCountryZip(pZip);
+          })
+        : applicableVendorProducts;
 
     const enrichedP2P = countryScopedP2P.map((listing) => {
       const distanceKm = computeDist(listing.zipcode);
@@ -982,6 +1024,10 @@ export class MarketplaceService {
       });
     });
 
+    const sortP2PByDistance =
+      Boolean(queryCoords) &&
+      (isCoordinateQuery || zipcodeFilter !== undefined);
+
     let merged: any[];
 
     if (isDistanceSort && queryCoords) {
@@ -998,26 +1044,31 @@ export class MarketplaceService {
       merged = [...enrichedP2P, ...enrichedVendors].sort(
         (a, b) => Number(b.price) - Number(a.price),
       );
-    } else if (enrichedP2P.length > 0 && enrichedVendors.length > 0) {
-      const sortedP2P = [...enrichedP2P].sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
+    } else {
+      const sortedP2P = [...enrichedP2P].sort((a, b) => {
+        if (sortP2PByDistance) {
+          const diff = (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity);
+          if (diff !== 0) return diff;
+        }
+        return (
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      });
       const sortedVendors = [...enrichedVendors].sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
-      merged = [];
-      const maxLen = Math.max(sortedP2P.length, sortedVendors.length);
-      for (let i = 0; i < maxLen; i++) {
-        if (i < sortedP2P.length) merged.push(sortedP2P[i]);
-        if (i < sortedVendors.length) merged.push(sortedVendors[i]);
+
+      if (sortedP2P.length > 0 && sortedVendors.length > 0) {
+        merged = [];
+        const maxLen = Math.max(sortedP2P.length, sortedVendors.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i < sortedP2P.length) merged.push(sortedP2P[i]);
+          if (i < sortedVendors.length) merged.push(sortedVendors[i]);
+        }
+      } else {
+        merged = [...sortedP2P, ...sortedVendors];
       }
-    } else {
-      merged = [...enrichedP2P, ...enrichedVendors].sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
     }
 
     const total = needsInMemoryFiltering
@@ -1025,17 +1076,7 @@ export class MarketplaceService {
       : p2pCount + vendorCount;
     const pageItems = merged.slice(skip, skip + safeLimit);
 
-    const locationInfo =
-      location.source !== "none"
-        ? {
-            source: location.source,
-            addressId: location.addressId,
-            zipcode: location.zipcode,
-            country: location.country,
-            countryCode: location.countryCode,
-            currency: location.currency,
-          }
-        : null;
+    const locationInfo = toPublicBrowseLocation(location);
 
     return {
       data: pageItems,
@@ -1291,6 +1332,29 @@ export class MarketplaceService {
     if (listing.userId !== userId)
       throw new ForbiddenException("You do not own this listing");
     return listing;
+  }
+
+  private async resolveDetailDistance(
+    resolvedLoc: ResolvedBrowseLocation,
+    targetZipcode: string | null | undefined,
+    targetCoords?: { latitude: number; longitude: number } | null,
+  ): Promise<number | null> {
+    if (
+      resolvedLoc.latitude !== null &&
+      resolvedLoc.longitude !== null &&
+      targetCoords
+    ) {
+      return this.geoService.calculateDistance(
+        resolvedLoc.latitude,
+        resolvedLoc.longitude,
+        targetCoords.latitude,
+        targetCoords.longitude,
+      );
+    }
+    if (resolvedLoc.zipcode && targetZipcode) {
+      return this.computeDistance(resolvedLoc.zipcode, targetZipcode);
+    }
+    return null;
   }
 
   /**

@@ -7,6 +7,7 @@ import {
 } from "@nestjs/common";
 import { PrismaService } from "../../prisma/prisma.service";
 import { GeolocationService } from "../../requests/services/geolocation.service";
+import { toPublicBrowseLocation } from "../../common/location.util";
 import {
   CreateProductDto,
   UpdateProductDto,
@@ -195,6 +196,11 @@ export class EcomProductsService {
       zipcode,
       pincode,
       country,
+      latitude,
+      longitude,
+      lat,
+      lng,
+      lon,
       radiusKm,
       minPrice,
       maxPrice,
@@ -212,20 +218,12 @@ export class EcomProductsService {
           zipcode,
           pincode,
           country,
+          latitude: latitude ?? lat,
+          longitude: longitude ?? lng ?? lon,
         })
       : null;
 
-    const locationInfo =
-      location && location.source !== "none"
-        ? {
-            source: location.source,
-            addressId: location.addressId,
-            zipcode: location.zipcode,
-            country: location.country,
-            countryCode: location.countryCode,
-            currency: location.currency,
-          }
-        : null;
+    const locationInfo = toPublicBrowseLocation(location);
 
     const baseWhere: any = {
       isActive: true,
@@ -251,7 +249,7 @@ export class EcomProductsService {
 
     // Build location filter:
     // 1. Explicit radiusKm around effective zipcode -> nearby zipcodes within radius
-    // 2. Selected address / explicit zipcode/country without radius -> all products in that country
+    // 2. Resolved country (from coordinates via OSM Nominatim, selected address, zipcode, or country) -> all products in that country
     let zipcodeFilter: string[] | undefined;
     const effectiveZipcode = location
       ? location.zipcode
@@ -283,6 +281,9 @@ export class EcomProductsService {
       if (zipcodeFilter.length === 0) {
         return this.emptyPage(page, limit, locationInfo);
       }
+    } else if (location?.source === "coordinates") {
+      // Do not leak products from unrelated countries when OSM cannot resolve a country for coordinates
+      return this.emptyPage(page, limit, locationInfo);
     } else if (
       effectiveZipcode &&
       (!location || location.source !== "userProfile")

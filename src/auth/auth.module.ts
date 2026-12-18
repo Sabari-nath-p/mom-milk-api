@@ -11,6 +11,7 @@ import { MailModule } from "../mail/mail.module";
 import { FirebaseModule } from "../firebase/firebase.module";
 import { RequestModule } from "../requests/requests.module";
 import { NotificationsModule } from "../notifications/notifications.module";
+import { UsersModule } from "../users/users.module";
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { NotificationsModule } from "../notifications/notifications.module";
     RequestModule,
     UploadsModule,
     NotificationsModule,
+    UsersModule,
     JwtModule.register({
       secret: process.env.JWT_SECRET || "your-secret-key",
     }),

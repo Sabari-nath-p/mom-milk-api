@@ -12,6 +12,7 @@ import {
   ParseIntPipe,
   HttpCode,
   HttpStatus,
+  BadRequestException,
 } from "@nestjs/common";
 import {
   ApiTags,
@@ -25,6 +26,7 @@ import { GeolocationService } from "../services/geolocation.service";
 import { JwtAuthGuard } from "../../auth/guards/jwt-auth.guard";
 import { AdminGuard } from "../../auth/guards/admin.guard";
 import { CreateZipCodeDto, UpdateZipCodeDto } from "../dto/request.dto";
+import { currencyFromCountry } from "../../common/location.util";
 
 @ApiTags("Geolocation & ZipCodes")
 @Controller("geolocation")
@@ -39,6 +41,54 @@ export class GeolocationController {
   @ApiResponse({ status: 409, description: "Zipcode already exists" })
   async createZipCode(@Body() createZipCodeDto: CreateZipCodeDto) {
     return this.geolocationService.createZipCode(createZipCodeDto);
+  }
+
+  @Get("reverse")
+  @ApiOperation({
+    summary:
+      "Reverse geocode latitude and longitude using OpenStreetMap Nominatim to get country and state",
+  })
+  @ApiQuery({ name: "latitude", required: false, type: Number })
+  @ApiQuery({ name: "longitude", required: false, type: Number })
+  @ApiQuery({ name: "lat", required: false, type: Number })
+  @ApiQuery({ name: "lng", required: false, type: Number })
+  @ApiQuery({ name: "lon", required: false, type: Number })
+  async reverseGeocode(
+    @Query("latitude") latitude?: string,
+    @Query("longitude") longitude?: string,
+    @Query("lat") lat?: string,
+    @Query("lng") lng?: string,
+    @Query("lon") lon?: string,
+  ) {
+    const rawLat = latitude ?? lat;
+    const rawLon = longitude ?? lng ?? lon;
+    if (!rawLat || !rawLon) {
+      throw new BadRequestException("latitude and longitude are required");
+    }
+    const parsedLat = Number(rawLat);
+    const parsedLon = Number(rawLon);
+    const result = await this.geolocationService.reverseGeocodeCoordinates(
+      parsedLat,
+      parsedLon,
+    );
+    if (!result) {
+      return {
+        found: false,
+        latitude: parsedLat,
+        longitude: parsedLon,
+        country: null,
+        countryCode: null,
+        state: null,
+        postcode: null,
+        displayName: null,
+        currency: currencyFromCountry(null),
+      };
+    }
+    return {
+      found: true,
+      ...result,
+      currency: currencyFromCountry(result.countryCode ?? result.country),
+    };
   }
 
   @Get("zipcodes")

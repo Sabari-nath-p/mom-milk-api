@@ -10,6 +10,8 @@ import {
   ValidateNested,
   IsBoolean,
   IsDateString,
+  Min,
+  Max,
 } from "class-validator";
 import { Transform, Type } from "class-transformer";
 import {
@@ -237,7 +239,56 @@ export class ListingQueryDto {
   country?: string;
 
   @ApiPropertyOptional({
-    description: "Radius in km (used with zipcode for filtering). Omit to return all listings.",
+    description:
+      "Latitude for OpenStreetMap reverse geocoding (determines country & state)",
+    example: 13.0827,
+  })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({
+    description:
+      "Longitude for OpenStreetMap reverse geocoding (determines country & state)",
+    example: 80.2707,
+  })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+
+  @ApiPropertyOptional({ description: "Alias for latitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat?: number;
+
+  @ApiPropertyOptional({ description: "Alias for longitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng?: number;
+
+  @ApiPropertyOptional({ description: "Alias for longitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lon?: number;
+
+  @ApiPropertyOptional({
+    description:
+      "Radius in km for P2P marketplace listings using straight-line distance (defaults to 50 km when latitude/longitude coordinates are provided; omit to return all country listings when filtering by address/zipcode). Vendor products always filter by country.",
   })
   @IsOptional()
   @Transform(optionalNumberTransform)
@@ -286,7 +337,7 @@ export class ListingQueryDto {
   @ApiPropertyOptional({
     enum: ["newest", "price_asc", "price_desc", "distance_asc"],
     description:
-      "Sort order: newest (default), price_asc, price_desc, distance_asc (requires zipcode)",
+      "Sort order: newest (default for vendor/address queries; P2P listings sort nearest-first when coordinates or radiusKm are active), price_asc, price_desc, distance_asc",
     default: "newest",
   })
   @IsOptional()

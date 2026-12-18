@@ -8,9 +8,12 @@ import {
   IsArray,
   MinLength,
   MaxLength,
+  ValidateNested,
 } from "class-validator";
+import { Type } from "class-transformer";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { UserType } from "@prisma/client";
+import { CreateUserAddressDto } from "../../users/dto/address.dto";
 
 export class SendOtpDto {
   @ApiProperty({
@@ -44,9 +47,84 @@ export class CompleteProfileDto {
   @IsString()
   phone: string;
 
-  @ApiProperty({ example: "12345", description: "User zipcode" })
+  @ApiPropertyOptional({
+    example: "560001",
+    description:
+      "User zipcode / pincode (optional if provided via pincode, address, or addresses)",
+  })
+  @IsOptional()
   @IsString()
-  zipcode: string;
+  zipcode?: string;
+
+  @ApiPropertyOptional({
+    example: "560001",
+    description: "Alias for zipcode (Indian pincode support)",
+  })
+  @IsOptional()
+  @IsString()
+  pincode?: string;
+
+  @ApiPropertyOptional({
+    type: [CreateUserAddressDto],
+    description:
+      "Multiple saved addresses to attach when completing the user profile",
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateUserAddressDto)
+  addresses?: CreateUserAddressDto[];
+
+  @ApiPropertyOptional({
+    type: CreateUserAddressDto,
+    description: "Single address object to save when completing the profile",
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CreateUserAddressDto)
+  address?: CreateUserAddressDto;
+
+  @ApiPropertyOptional({ example: "Home", description: "Flat address label" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  label?: string;
+
+  @ApiPropertyOptional({
+    example: "12 MG Road, Indiranagar",
+    description: "Flat address line 1 (alternative to address/addresses)",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(191)
+  addressLine1?: string;
+
+  @ApiPropertyOptional({ example: "Near Metro Station" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(191)
+  addressLine2?: string;
+
+  @ApiPropertyOptional({ example: "Bengaluru" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  city?: string;
+
+  @ApiPropertyOptional({ example: "Karnataka" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  state?: string;
+
+  @ApiPropertyOptional({
+    example: "India",
+    description: "Optional country for flat address (auto-resolved from zipcode)",
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  country?: string;
 
   @ApiProperty({
     enum: UserType,
@@ -218,6 +296,7 @@ export class AuthResponseDto {
     language?: string;
     facebookLink?: string;
     instagramLink?: string;
+    addresses?: any[];
     createdAt: Date;
     updatedAt: Date;
   };

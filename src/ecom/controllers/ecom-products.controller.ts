@@ -43,7 +43,7 @@ export class EcomProductsController {
   @Get("products")
   @ApiOperation({
     summary:
-      "Browse products scoped to the user's selected address country (or explicit zipcode/country/radius filter)",
+      "Browse products scoped to resolved country (via latitude/longitude OSM reverse geocoding, selected address, zipcode, or country)",
   })
   findAll(@Query() query: ProductQueryDto, @Request() req?: any) {
     return this.productsService.findAll(query, req?.user?.id ?? null);

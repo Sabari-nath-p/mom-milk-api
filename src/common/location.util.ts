@@ -107,3 +107,31 @@ export function currencyFromCountry(
   if (!code) return DEFAULT_CURRENCY;
   return CURRENCY_BY_COUNTRY_CODE[code] ?? DEFAULT_CURRENCY;
 }
+
+/** Public location summary returned alongside browse results. */
+export function toPublicBrowseLocation(location: {
+  source: string;
+  addressId: number | null;
+  zipcode: string | null;
+  postalCode?: string | null;
+  country: string | null;
+  countryCode: string | null;
+  state?: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  currency: CurrencyDescriptor;
+} | null) {
+  if (!location || location.source === "none") return null;
+  return {
+    source: location.source,
+    addressId: location.addressId,
+    zipcode: location.zipcode,
+    postalCode: location.postalCode ?? location.zipcode ?? null,
+    country: location.country,
+    countryCode: location.countryCode,
+    state: location.state ?? null,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    currency: location.currency,
+  };
+}

@@ -24,7 +24,7 @@ export class UserAddressesService {
     private geoService: GeolocationService,
   ) {}
 
-  private formatAddress(
+  formatAddress(
     address: any,
     resolvedLocation?: Pick<
       ResolvedZipLocation,
@@ -43,6 +43,114 @@ export class UserAddressesService {
       isSelected: Boolean(address.isDefault),
       countryCode,
       currency: currencyFromCountry(countryCode ?? resolvedCountry),
+    };
+  }
+
+  /**
+   * Validate, resolve country from zipcode/pincode, and normalize `isDefault`
+   * across a batch of addresses (used during profile completion or bulk creation).
+   */
+  async prepareAddressesForCreation(
+    rawAddresses: CreateUserAddressDto[],
+    defaults?: {
+      recipientName?: string;
+      phone?: string;
+      fallbackZipcode?: string;
+      defaultToFirst?: boolean;
+    },
+  ): Promise<{
+    rows: Array<{
+      label: string | null;
+      recipientName: string | null;
+      phone: string | null;
+      addressLine1: string;
+      addressLine2: string | null;
+      city: string | null;
+      state: string | null;
+      zipcode: string;
+      country: string | null;
+      isDefault: boolean;
+    }>;
+    selectedZipcode: string | null;
+    hasSelectedAddress: boolean;
+  }> {
+    if (!Array.isArray(rawAddresses) || rawAddresses.length === 0) {
+      return { rows: [], selectedZipcode: null, hasSelectedAddress: false };
+    }
+
+    let explicitSelectedIdx = -1;
+    rawAddresses.forEach((item, idx) => {
+      if (item?.isSelected === true || item?.isDefault === true) {
+        explicitSelectedIdx = idx;
+      }
+    });
+    const defaultToFirst = defaults?.defaultToFirst ?? true;
+    const activeIdx =
+      explicitSelectedIdx >= 0
+        ? explicitSelectedIdx
+        : defaultToFirst
+          ? 0
+          : -1;
+
+    const preparedRows: Array<{
+      label: string | null;
+      recipientName: string | null;
+      phone: string | null;
+      addressLine1: string;
+      addressLine2: string | null;
+      city: string | null;
+      state: string | null;
+      zipcode: string;
+      country: string | null;
+      isDefault: boolean;
+    }> = [];
+
+    for (let i = 0; i < rawAddresses.length; i++) {
+      const item = rawAddresses[i];
+      const addressLine1 = item?.addressLine1?.trim();
+      if (!addressLine1) {
+        throw new BadRequestException(
+          `addresses[${i}].addressLine1 is required`,
+        );
+      }
+
+      const zipcode = (
+        item.zipcode ??
+        item.pincode ??
+        defaults?.fallbackZipcode ??
+        ""
+      ).trim();
+      if (!zipcode) {
+        throw new BadRequestException(
+          `addresses[${i}].zipcode or pincode is required`,
+        );
+      }
+
+      const zipInfo = await this.geoService.resolveZipLocation(zipcode, {
+        fallbackCountry: item.country,
+      });
+      const resolvedCountry = zipInfo.country ?? item.country?.trim() ?? null;
+
+      preparedRows.push({
+        label: item.label?.trim() || null,
+        recipientName:
+          item.recipientName?.trim() || defaults?.recipientName?.trim() || null,
+        phone: item.phone?.trim() || defaults?.phone?.trim() || null,
+        addressLine1,
+        addressLine2: item.addressLine2?.trim() || null,
+        city: item.city?.trim() || null,
+        state: item.state?.trim() || null,
+        zipcode,
+        country: resolvedCountry,
+        isDefault: i === activeIdx,
+      });
+    }
+
+    return {
+      rows: preparedRows,
+      selectedZipcode:
+        activeIdx >= 0 ? (preparedRows[activeIdx]?.zipcode ?? null) : null,
+      hasSelectedAddress: activeIdx >= 0,
     };
   }
 

@@ -255,6 +255,54 @@ export class ProductQueryDto {
 
   @ApiPropertyOptional({
     description:
+      "Latitude for OpenStreetMap reverse geocoding (determines country & state)",
+    example: 13.0827,
+  })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({
+    description:
+      "Longitude for OpenStreetMap reverse geocoding (determines country & state)",
+    example: 80.2707,
+  })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+
+  @ApiPropertyOptional({ description: "Alias for latitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat?: number;
+
+  @ApiPropertyOptional({ description: "Alias for longitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng?: number;
+
+  @ApiPropertyOptional({ description: "Alias for longitude" })
+  @IsOptional()
+  @Transform(optionalNumberTransform)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lon?: number;
+
+  @ApiPropertyOptional({
+    description:
       "Optional radius in km around the resolved zipcode. When omitted, products in the address country are returned.",
   })
   @IsOptional()

@@ -51,6 +51,12 @@ export class MarketplaceController {
     return intValue > 0 ? intValue : undefined;
   }
 
+  private parseOptionalFiniteNumber(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
   // ─── Public: Browse ───────────────────────────────────────────────────────
 
   @UseGuards(OptionalJwtAuthGuard)
@@ -58,7 +64,7 @@ export class MarketplaceController {
   @Get("listings")
   @ApiOperation({
     summary:
-      "Browse active marketplace listings and vendor products scoped to the selected address country (or explicit zipcode/country filter)",
+      "Browse active marketplace listings (P2P uses straight-line distance when coordinates/radiusKm are passed) and vendor products (filtered by OSM/selected-address country)",
   })
   browse(@Query() query: ListingQueryDto, @Request() req?: any) {
     return this.marketplaceService.browse(query, req?.user?.id ?? null);
@@ -100,18 +106,30 @@ export class MarketplaceController {
     required: false,
     description: "Saved address ID for authenticated user distance lookup",
   })
+  @ApiQuery({ name: "latitude", required: false, type: Number })
+  @ApiQuery({ name: "longitude", required: false, type: Number })
+  @ApiQuery({ name: "lat", required: false, type: Number })
+  @ApiQuery({ name: "lng", required: false, type: Number })
+  @ApiQuery({ name: "lon", required: false, type: Number })
   getVendorProductDetail(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
     @Query("pincode") pincode?: string,
     @Query("addressId") addressId?: string,
     @Request() req?: any,
+    @Query("latitude") latitude?: string,
+    @Query("longitude") longitude?: string,
+    @Query("lat") lat?: string,
+    @Query("lng") lng?: string,
+    @Query("lon") lon?: string,
   ) {
     return this.marketplaceService.getVendorProductDetail(id, {
       zipcode,
       pincode,
       addressId: this.parseOptionalPositiveInt(addressId),
       userId: req?.user?.id ?? null,
+      latitude: this.parseOptionalFiniteNumber(latitude ?? lat),
+      longitude: this.parseOptionalFiniteNumber(longitude ?? lng ?? lon),
     });
   }
 
@@ -141,6 +159,11 @@ export class MarketplaceController {
     required: false,
     description: "Saved address ID for authenticated user distance lookup",
   })
+  @ApiQuery({ name: "latitude", required: false, type: Number })
+  @ApiQuery({ name: "longitude", required: false, type: Number })
+  @ApiQuery({ name: "lat", required: false, type: Number })
+  @ApiQuery({ name: "lng", required: false, type: Number })
+  @ApiQuery({ name: "lon", required: false, type: Number })
   getOne(
     @Param("id", ParseIntPipe) id: number,
     @Query("zipcode") zipcode?: string,
@@ -148,6 +171,11 @@ export class MarketplaceController {
     @Query("pincode") pincode?: string,
     @Query("addressId") addressId?: string,
     @Request() req?: any,
+    @Query("latitude") latitude?: string,
+    @Query("longitude") longitude?: string,
+    @Query("lat") lat?: string,
+    @Query("lng") lng?: string,
+    @Query("lon") lon?: string,
   ) {
     return this.marketplaceService.getOne(id, {
       zipcode,
@@ -155,6 +183,8 @@ export class MarketplaceController {
       addressId: this.parseOptionalPositiveInt(addressId),
       userId: req?.user?.id ?? null,
       isFromVendor: isFromVendor === "true" || isFromVendor === "1",
+      latitude: this.parseOptionalFiniteNumber(latitude ?? lat),
+      longitude: this.parseOptionalFiniteNumber(longitude ?? lng ?? lon),
     });
   }
 

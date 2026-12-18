@@ -35,12 +35,30 @@ export interface ResolvedZipLocation {
   longitude: number | null;
 }
 
-export interface ResolvedBrowseLocation {
-  source: "addressId" | "query" | "selectedAddress" | "userProfile" | "none";
-  addressId: number | null;
-  zipcode: string | null;
+export interface OsmReverseGeocodeResult {
   country: string | null;
   countryCode: string | null;
+  state: string | null;
+  postcode: string | null;
+  displayName: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+export interface ResolvedBrowseLocation {
+  source:
+    | "coordinates"
+    | "addressId"
+    | "query"
+    | "selectedAddress"
+    | "userProfile"
+    | "none";
+  addressId: number | null;
+  zipcode: string | null;
+  postalCode?: string | null;
+  country: string | null;
+  countryCode: string | null;
+  state: string | null;
   latitude: number | null;
   longitude: number | null;
   placeName: string | null;
@@ -50,6 +68,12 @@ export interface ResolvedBrowseLocation {
 @Injectable()
 export class GeolocationService {
   private googleMapsClient: Client;
+  private osmReverseCache = new Map<
+    string,
+    { value: OsmReverseGeocodeResult | null; expiresAt: number }
+  >();
+  private readonly OSM_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  private readonly OSM_CACHE_MAX_ENTRIES = 500;
 
   constructor(
     private prisma: PrismaService,
@@ -220,6 +244,139 @@ export class GeolocationService {
   }
 
   /**
+   * Reverse geocode latitude & longitude using OpenStreetMap Nominatim API
+   * to obtain country, countryCode, state, and postcode.
+   */
+  async reverseGeocodeCoordinates(
+    latitude: number,
+    longitude: number,
+  ): Promise<OsmReverseGeocodeResult | null> {
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      throw new BadRequestException(
+        "latitude must be between -90 and 90 and longitude between -180 and 180",
+      );
+    }
+
+    const cacheKey = `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+    const now = Date.now();
+    const cached = this.osmReverseCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.value;
+    }
+
+    const baseUrl =
+      this.configService?.get<string>("OSM_NOMINATIM_REVERSE_URL") ||
+      "https://nominatim.openstreetmap.org/reverse";
+    const userAgent =
+      this.configService?.get<string>("OSM_USER_AGENT") ||
+      "MomsMilkAPI/1.0 (contact@momsmilk.app)";
+    const url = `${baseUrl}?format=jsonv2&lat=${encodeURIComponent(
+      String(latitude),
+    )}&lon=${encodeURIComponent(String(longitude))}&addressdetails=1`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: {
+          "User-Agent": userAgent,
+          Accept: "application/json",
+          "Accept-Language": "en",
+        },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        console.warn(
+          `OpenStreetMap Nominatim returned HTTP ${response.status} for (${latitude}, ${longitude})`,
+        );
+        return null;
+      }
+
+      const data: any = await response.json();
+      if (!data || data.error || !data.address) {
+        this.setOsmCache(cacheKey, null, now);
+        return null;
+      }
+
+      const addr = data.address;
+      const rawCountry =
+        typeof addr.country === "string" ? addr.country.trim() || null : null;
+      const rawCountryCode =
+        typeof addr.country_code === "string"
+          ? addr.country_code.trim().toUpperCase() || null
+          : null;
+      const countryCode =
+        normalizeCountryCode(rawCountry) ??
+        normalizeCountryCode(rawCountryCode);
+
+      const rawState =
+        addr.state ??
+        addr.province ??
+        addr.region ??
+        addr.state_district ??
+        addr.county ??
+        addr.city ??
+        null;
+      const state =
+        typeof rawState === "string" ? rawState.trim() || null : null;
+      const postcode =
+        typeof addr.postcode === "string" ? addr.postcode.trim() || null : null;
+      const displayName =
+        typeof data.display_name === "string"
+          ? data.display_name.trim() || null
+          : null;
+
+      const result: OsmReverseGeocodeResult = {
+        country: rawCountry ?? rawCountryCode,
+        countryCode,
+        state,
+        postcode,
+        displayName,
+        latitude,
+        longitude,
+      };
+      this.setOsmCache(cacheKey, result, now);
+      return result;
+    } catch (error) {
+      const errMessage = error instanceof Error ? error.message : String(error);
+      console.warn(
+        `OpenStreetMap reverse geocoding failed for (${latitude}, ${longitude}):`,
+        errMessage,
+      );
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  private setOsmCache(
+    key: string,
+    value: OsmReverseGeocodeResult | null,
+    now: number,
+  ) {
+    if (this.osmReverseCache.size >= this.OSM_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.osmReverseCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.osmReverseCache.delete(oldestKey);
+      }
+    }
+    this.osmReverseCache.set(key, {
+      value,
+      expiresAt: now + this.OSM_CACHE_TTL_MS,
+    });
+  }
+
+  /**
    * Resolve normalized country, coordinates, and place name from a postal/zipcode.
    */
   async resolveZipLocation(
@@ -250,8 +407,8 @@ export class GeolocationService {
   }
 
   /**
-   * Resolve active browse location from explicit addressId/zipcode/pincode,
-   * else the authenticated user's selected UserAddress (fallback: User.zipcode).
+   * Resolve active browse location from explicit latitude/longitude (OSM Nominatim),
+   * addressId/zipcode/pincode, or the authenticated user's selected UserAddress (fallback: User.zipcode).
    */
   async resolveBrowseLocation(params: {
     userId?: number | null;
@@ -259,15 +416,54 @@ export class GeolocationService {
     zipcode?: string;
     pincode?: string;
     country?: string;
+    latitude?: number;
+    longitude?: number;
   }): Promise<ResolvedBrowseLocation> {
+    const hasLat = params.latitude !== undefined && params.latitude !== null;
+    const hasLon = params.longitude !== undefined && params.longitude !== null;
+    if (hasLat !== hasLon) {
+      throw new BadRequestException(
+        "Both latitude and longitude are required when filtering by coordinates",
+      );
+    }
+
     const explicitZipcode =
       params.zipcode?.trim() || params.pincode?.trim() || undefined;
     const explicitCountry = params.country?.trim() || undefined;
+
+    if (hasLat && hasLon) {
+      const lat = params.latitude!;
+      const lon = params.longitude!;
+      const osm = await this.reverseGeocodeCoordinates(lat, lon);
+      const resolvedCountry = explicitCountry ?? osm?.country ?? null;
+      const resolvedCountryCode =
+        normalizeCountryCode(explicitCountry) ?? osm?.countryCode ?? null;
+      const resolvedState = osm?.state ?? null;
+      const placeName =
+        resolvedState && resolvedCountry
+          ? `${resolvedState}, ${resolvedCountry}`
+          : (osm?.displayName ?? resolvedCountry);
+
+      return {
+        source: "coordinates",
+        addressId: null,
+        zipcode: explicitZipcode ?? null,
+        postalCode: osm?.postcode ?? explicitZipcode ?? null,
+        country: resolvedCountry,
+        countryCode: resolvedCountryCode,
+        state: resolvedState,
+        latitude: lat,
+        longitude: lon,
+        placeName,
+        currency: currencyFromCountry(resolvedCountryCode ?? resolvedCountry),
+      };
+    }
 
     let selectedAddress: {
       id: number;
       zipcode: string;
       country: string | null;
+      state: string | null;
     } | null = null;
     let effectiveZipcode: string | undefined = explicitZipcode;
     let source: ResolvedBrowseLocation["source"] = explicitZipcode
@@ -283,7 +479,7 @@ export class GeolocationService {
       const address = this.prisma.userAddress?.findFirst
         ? await this.prisma.userAddress.findFirst({
             where: { id: params.addressId, userId: params.userId },
-            select: { id: true, zipcode: true, country: true },
+            select: { id: true, zipcode: true, country: true, state: true },
           })
         : null;
       if (!address) {
@@ -301,7 +497,7 @@ export class GeolocationService {
               { updatedAt: "desc" },
               { createdAt: "desc" },
             ],
-            select: { id: true, zipcode: true, country: true },
+            select: { id: true, zipcode: true, country: true, state: true },
           })
         : null;
       if (address) {
@@ -327,8 +523,10 @@ export class GeolocationService {
         source: "none",
         addressId: null,
         zipcode: null,
+        postalCode: null,
         country: null,
         countryCode: null,
+        state: null,
         latitude: null,
         longitude: null,
         placeName: null,
@@ -348,8 +546,10 @@ export class GeolocationService {
         source,
         addressId: selectedAddress?.id ?? null,
         zipcode: zipInfo.zipcode,
+        postalCode: zipInfo.zipcode,
         country: resolvedCountry,
         countryCode: resolvedCountryCode,
+        state: selectedAddress?.state ?? null,
         latitude: zipInfo.latitude,
         longitude: zipInfo.longitude,
         placeName: zipInfo.placeName,
@@ -362,8 +562,10 @@ export class GeolocationService {
       source: "query",
       addressId: null,
       zipcode: null,
+      postalCode: null,
       country: explicitCountry ?? null,
       countryCode,
+      state: null,
       latitude: null,
       longitude: null,
       placeName: null,
