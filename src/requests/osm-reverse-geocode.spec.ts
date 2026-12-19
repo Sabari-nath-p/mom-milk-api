@@ -384,7 +384,7 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
     ).rejects.toThrow(BadRequestException);
   });
 
-  it("filters vendor products by OSM country while filtering & sorting P2P marketplace listings by straight-line distance (default 50 km)", async () => {
+  it("sorts P2P listings nearby-to-farther across countries by default (with strictCountry opt-in) while keeping OSM country filtering on vendor products", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("lat=13.0827")) {
         return {
@@ -423,9 +423,9 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
       { type: "query", metatype: ProductQueryDto },
     );
 
-    // Even if user has US default address, query coordinates resolve India (Tamil Nadu) via OSM
-    // P2P listings apply straight-line distance <= 50 km (600001 @ 0 km, 600020 @ ~8.5 km) sorted nearest-first;
-    // Bengaluru P2P (560001, ~290 km) is excluded by default 50 km radius, while Bengaluru vendor product IS included via OSM country "IN"
+    // Default (strictCountry omitted/false):
+    // - P2P listings return all countries sorted nearby -> farther by straight-line distance
+    // - Vendor products remain filtered strictly to OSM country ("IN")
     const marketplaceIndia = await marketplaceController.browse(mQuery, {
       user: { id: 5 },
     });
@@ -442,34 +442,56 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
       currency: { symbol: "₹", code: "INR" },
     });
 
-    const p2pTitles = marketplaceIndia.data
-      .filter((d) => !d.isFromVendor)
-      .map((d) => d.title);
-    expect(p2pTitles).toEqual([
-      "Chennai Wooden Bassinet", // 0 km
-      "Adyar Baby Stroller", // ~8.5 km
+    const p2pItems = marketplaceIndia.data.filter((d) => !d.isFromVendor);
+    expect(p2pItems.map((d) => d.title)).toEqual([
+      "Chennai Wooden Bassinet", // ~0 km (IN)
+      "Adyar Baby Stroller", // ~8.5 km (IN)
+      "Bengaluru Baby Crib", // ~290 km (IN)
+      "NYC Double Stroller", // ~13,500 km (US)
     ]);
-    const p2pDistances = marketplaceIndia.data
-      .filter((d) => !d.isFromVendor)
-      .map((d) => d.distanceKm);
-    expect(p2pDistances[0]).toBe(0);
-    expect(p2pDistances[1]).toBeGreaterThan(0);
-    expect(p2pDistances[1]).toBeLessThanOrEqual(50);
+    for (let i = 1; i < p2pItems.length; i++) {
+      expect(p2pItems[i].distanceKm!).toBeGreaterThanOrEqual(
+        p2pItems[i - 1].distanceKm!,
+      );
+    }
 
     const vendorTitles = marketplaceIndia.data
       .filter((d) => d.isFromVendor)
       .map((d) => d.title);
     expect(vendorTitles).toEqual(["MomCare Electric Pump (Bengaluru)"]);
 
-    // Expanding radiusKm to 350 includes Bengaluru P2P listing sorted third by straight-line distance
-    const marketplaceIndiaWide = await marketplaceController.browse(
-      { latitude: 13.0827, longitude: 80.2707, radiusKm: 350, isFromVendor: false },
+    // Optional strictCountry=true restricts P2P listings to India while keeping nearest-first sorting
+    const strictQuery = await pipe.transform(
+      { latitude: "13.0827", longitude: "80.2707", strictCountry: "true" },
+      { type: "query", metatype: ListingQueryDto },
+    );
+    const strictMarketplaceIndia = await marketplaceController.browse(
+      strictQuery,
       { user: { id: 5 } },
     );
-    expect(marketplaceIndiaWide.data.map((d) => d.title)).toEqual([
+    expect(
+      strictMarketplaceIndia.data
+        .filter((d) => !d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual([
       "Chennai Wooden Bassinet",
       "Adyar Baby Stroller",
       "Bengaluru Baby Crib",
+    ]);
+    expect(
+      strictMarketplaceIndia.data
+        .filter((d) => d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual(["MomCare Electric Pump (Bengaluru)"]);
+
+    // Explicit radiusKm still caps P2P straight-line distance cleanly
+    const marketplaceIndia50Km = await marketplaceController.browse(
+      { latitude: 13.0827, longitude: 80.2707, radiusKm: 50, isFromVendor: false },
+      { user: { id: 5 } },
+    );
+    expect(marketplaceIndia50Km.data.map((d) => d.title)).toEqual([
+      "Chennai Wooden Bassinet",
+      "Adyar Baby Stroller",
     ]);
 
     const productsIndia = await productsController.findAll(pQuery, {
@@ -491,14 +513,27 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
       "MomCare Electric Pump (Bengaluru)",
     ]);
 
-    // NYC coordinates filter P2P within 50 km straight-line AND vendor products by US country
+    // NYC coordinates: default puts NYC P2P first and filters vendor products to US;
+    // strictCountry=true keeps only US P2P + US vendor product
     const marketplaceUS = await marketplaceController.browse({
       latitude: 40.7505,
       longitude: -73.9934,
     });
     expect(marketplaceUS.location?.countryCode).toBe("US");
     expect(marketplaceUS.location?.state).toBe("New York");
-    expect(marketplaceUS.data.map((d) => d.title)).toEqual([
+    expect(
+      marketplaceUS.data.filter((d) => !d.isFromVendor)[0].title,
+    ).toBe("NYC Double Stroller");
+    expect(
+      marketplaceUS.data.filter((d) => d.isFromVendor).map((d) => d.title),
+    ).toEqual(["NY Glass Bottle Set"]);
+
+    const strictUS = await marketplaceController.browse({
+      latitude: 40.7505,
+      longitude: -73.9934,
+      countryStrict: true,
+    });
+    expect(strictUS.data.map((d) => d.title)).toEqual([
       "NYC Double Stroller",
       "NY Glass Bottle Set",
     ]);
@@ -513,7 +548,7 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
     ]);
   });
 
-  it("returns empty results rather than leaking other countries when OSM cannot resolve coordinates", async () => {
+  it("excludes vendor products when OSM cannot resolve coordinates while returning empty P2P under strictCountry=true", async () => {
     fetchMock.mockResolvedValue({
       ok: true,
       json: async () => ({ error: "Unable to geocode" }),
@@ -529,7 +564,15 @@ describe("OpenStreetMap Reverse Geocoding & Coordinate Country Filtering", () =>
       countryCode: null,
       state: null,
     });
-    expect(marketplaceRes.data).toEqual([]);
+    expect(marketplaceRes.data.filter((d) => d.isFromVendor)).toEqual([]);
+    expect(marketplaceRes.data.filter((d) => !d.isFromVendor)).toHaveLength(4);
+
+    const strictRes = await marketplaceController.browse({
+      latitude: 0,
+      longitude: 0,
+      strictCountry: true,
+    });
+    expect(strictRes.data).toEqual([]);
 
     const productsRes = await productsController.findAll({
       latitude: 0,

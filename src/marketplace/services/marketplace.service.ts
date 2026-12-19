@@ -728,6 +728,8 @@ export class MarketplaceService {
       lat,
       lng,
       lon,
+      strictCountry,
+      countryStrict,
       radiusKm,
       minPrice,
       maxPrice,
@@ -742,6 +744,8 @@ export class MarketplaceService {
       limit: safeLimit,
       skip,
     } = this.normalizePagination(page, limit);
+
+    const strictCountryEnabled = Boolean(strictCountry ?? countryStrict);
 
     // ── Geo setup (OSM reverse geocoding / selected address / zipcode / country)
     const location = await this.resolveEffectiveLocation({
@@ -761,7 +765,6 @@ export class MarketplaceService {
         : null;
     const isCoordinateQuery =
       location.source === "coordinates" && queryCoords !== null;
-    const p2pCoordinateRadiusKm = isCoordinateQuery ? (radiusKm ?? 50) : null;
 
     let zipcodeFilter: string[] | undefined;
     if (!isCoordinateQuery && effectiveZipcode && radiusKm !== undefined) {
@@ -776,11 +779,16 @@ export class MarketplaceService {
       Boolean(queryCountry) ||
       location.source === "coordinates" ||
       Boolean(effectiveZipcode && location.source !== "userProfile");
-    const exactZipOnlyFallback =
+    const enforceVendorCountryFilter = enforceCountryOrExactZip;
+    const enforceP2PCountryFilter =
+      strictCountryEnabled && enforceCountryOrExactZip;
+    const exactZipOnlyForVendor =
       radiusKm === undefined &&
       !queryCountry &&
       location.source !== "coordinates" &&
       Boolean(effectiveZipcode && location.source !== "userProfile");
+    const exactZipOnlyForP2P =
+      strictCountryEnabled && exactZipOnlyForVendor;
 
     // ── DB-level sort (price / newest) ─────────────────────────────────────────
     let p2pOrderBy: any = { createdAt: "desc" };
@@ -816,7 +824,7 @@ export class MarketplaceService {
       ...(condition && { condition }),
       ...(zipcodeFilter &&
         zipcodeFilter.length > 0 && { zipcode: { in: zipcodeFilter } }),
-      ...(exactZipOnlyFallback && effectiveZipcode && { zipcode: effectiveZipcode }),
+      ...(exactZipOnlyForP2P && effectiveZipcode && { zipcode: effectiveZipcode }),
       ...(isFeatured !== undefined && { isFeatured }),
       ...(priceRangeFilter && { price: priceRangeFilter }),
       ...(search && {
@@ -830,7 +838,8 @@ export class MarketplaceService {
     const vendorWhere: any = {
       isActive: true,
       vendor: { isActive: true },
-      ...(exactZipOnlyFallback && effectiveZipcode && { zipcode: effectiveZipcode }),
+      ...(exactZipOnlyForVendor &&
+        effectiveZipcode && { zipcode: effectiveZipcode }),
       ...(priceRangeFilter && { basePrice: priceRangeFilter }),
       ...(search && {
         OR: [
@@ -844,7 +853,7 @@ export class MarketplaceService {
     };
 
     const needsInMemoryFiltering =
-      Boolean(isDistanceSort && queryCoords) ||
+      Boolean(queryCoords) ||
       Boolean(category && includeVendorProducts) ||
       Boolean(queryCountry) ||
       location.source === "coordinates" ||
@@ -982,21 +991,25 @@ export class MarketplaceService {
       );
     };
 
-    // For P2P marketplace listings: when coordinates (lat/lon) are passed, use straight-line
-    // Haversine distance within radiusKm (default 50 km). Otherwise preserve radius or country filter.
-    const countryScopedP2P =
-      isCoordinateQuery && p2pCoordinateRadiusKm !== null
-        ? p2pListings.filter((listing) => {
-            const dist = computeDist(listing.zipcode);
-            return dist !== null && dist <= p2pCoordinateRadiusKm;
-          })
-        : zipcodeFilter === undefined && enforceCountryOrExactZip
-          ? p2pListings.filter((listing) => matchesCountryZip(listing.zipcode))
-          : p2pListings;
+    // P2P marketplace listings: show across all countries sorted nearby-to-farther
+    // by default; apply straight-line radiusKm if explicitly passed, and apply
+    // country filtering only when strictCountry=true.
+    let countryScopedP2P = p2pListings;
+    if (isCoordinateQuery && radiusKm !== undefined) {
+      countryScopedP2P = countryScopedP2P.filter((listing) => {
+        const dist = computeDist(listing.zipcode);
+        return dist !== null && dist <= radiusKm;
+      });
+    }
+    if (enforceP2PCountryFilter) {
+      countryScopedP2P = countryScopedP2P.filter((listing) =>
+        matchesCountryZip(listing.zipcode),
+      );
+    }
 
-    // For vendor products: keep OpenStreetMap / selected-address country filtering.
+    // Vendor products: continue strict country filtering (from OSM reverse geocoding or selected address/zipcode).
     const countryScopedVendors =
-      enforceCountryOrExactZip
+      enforceVendorCountryFilter
         ? applicableVendorProducts.filter((product) => {
             const pZip = product.zipcode ?? product.vendor?.zipcode;
             if (zipcodeSet && pZip && zipcodeSet.has(pZip)) return true;
@@ -1024,9 +1037,7 @@ export class MarketplaceService {
       });
     });
 
-    const sortP2PByDistance =
-      Boolean(queryCoords) &&
-      (isCoordinateQuery || zipcodeFilter !== undefined);
+    const sortP2PByDistance = Boolean(queryCoords);
 
     let merged: any[];
 

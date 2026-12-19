@@ -64,7 +64,7 @@ export class MarketplaceController {
   @Get("listings")
   @ApiOperation({
     summary:
-      "Browse active marketplace listings (P2P uses straight-line distance when coordinates/radiusKm are passed) and vendor products (filtered by OSM/selected-address country)",
+      "Browse active marketplace listings (P2P sorted nearby-to-farther across countries by default unless strictCountry=true) and vendor products (filtered by country)",
   })
   browse(@Query() query: ListingQueryDto, @Request() req?: any) {
     return this.marketplaceService.browse(query, req?.user?.id ?? null);

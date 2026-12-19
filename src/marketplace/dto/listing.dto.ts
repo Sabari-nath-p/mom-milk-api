@@ -288,7 +288,26 @@ export class ListingQueryDto {
 
   @ApiPropertyOptional({
     description:
-      "Radius in km for P2P marketplace listings using straight-line distance (defaults to 50 km when latitude/longitude coordinates are provided; omit to return all country listings when filtering by address/zipcode). Vendor products always filter by country.",
+      "When true, restrict P2P marketplace listings to the resolved country only. By default (false), P2P listings from all countries are shown sorted nearby-to-farther using straight-line distance.",
+    default: false,
+  })
+  @IsOptional()
+  @Transform(optionalBoolTransform)
+  @IsBoolean()
+  strictCountry?: boolean;
+
+  @ApiPropertyOptional({
+    description: "Alias for strictCountry",
+    default: false,
+  })
+  @IsOptional()
+  @Transform(optionalBoolTransform)
+  @IsBoolean()
+  countryStrict?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      "Radius in km to filter P2P marketplace listings using straight-line distance (optional). Vendor products always filter by country.",
   })
   @IsOptional()
   @Transform(optionalNumberTransform)
@@ -337,7 +356,7 @@ export class ListingQueryDto {
   @ApiPropertyOptional({
     enum: ["newest", "price_asc", "price_desc", "distance_asc"],
     description:
-      "Sort order: newest (default for vendor/address queries; P2P listings sort nearest-first when coordinates or radiusKm are active), price_asc, price_desc, distance_asc",
+      "Sort order: P2P listings default to nearby-to-farther whenever user location/coordinates are present (unless price_asc/price_desc is selected); vendor listings default to newest.",
     default: "newest",
   })
   @IsOptional()
