@@ -380,7 +380,7 @@ describe("User Multiple Addresses & Country-Based Listing/Product Filtering", ()
     ).rejects.toThrow(BadRequestException);
   });
 
-  it("filters marketplace listings and ecom products by the country of the user's selected address pincode", async () => {
+  it("sorts P2P listings nearby-to-farther across countries by default with strictCountry opt-in, while filtering vendor products by selected address country", async () => {
     const chennaiAddr = await userAddressesService.createAddress(5, {
       label: "Chennai Home",
       addressLine1: "10 Anna Salai",
@@ -394,20 +394,37 @@ describe("User Multiple Addresses & Country-Based Listing/Product Filtering", ()
       isSelected: false,
     });
 
-    // Authenticated browse with NO query params uses selected Chennai pincode (600001 -> India)
-    // and returns Bengaluru P2P + Bengaluru vendor items (same country IN), excluding US items
-    const indiaMarketplace = await marketplaceController.browse(
+    // Default (strictCountry omitted/false):
+    // - P2P listings show ALL countries sorted nearby -> farther (Bengaluru ~290 km before NYC ~13500 km)
+    // - Vendor products continue filtering by India country
+    const defaultIndiaMarketplace = await marketplaceController.browse(
       {},
       { user: { id: 5 } },
     );
-    expect(indiaMarketplace.location).toMatchObject({
+    expect(defaultIndiaMarketplace.location).toMatchObject({
       source: "selectedAddress",
       addressId: chennaiAddr.id,
       zipcode: "600001",
       countryCode: "IN",
       currency: { symbol: "₹", code: "INR" },
     });
-    expect(indiaMarketplace.data.map((d) => d.title)).toEqual([
+    expect(
+      defaultIndiaMarketplace.data
+        .filter((d) => !d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual(["Bengaluru Baby Crib", "NYC Double Stroller"]);
+    expect(
+      defaultIndiaMarketplace.data
+        .filter((d) => d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual(["MomCare Electric Pump (Bengaluru)"]);
+
+    // With strictCountry=true: both P2P and vendor products filter strictly to India
+    const strictIndiaMarketplace = await marketplaceController.browse(
+      { strictCountry: true },
+      { user: { id: 5 } },
+    );
+    expect(strictIndiaMarketplace.data.map((d) => d.title)).toEqual([
       "Bengaluru Baby Crib",
       "MomCare Electric Pump (Bengaluru)",
     ]);
@@ -425,15 +442,30 @@ describe("User Multiple Addresses & Country-Based Listing/Product Filtering", ()
       "MomCare Electric Pump (Bengaluru)",
     ]);
 
-    // Switching selected address to NYC updates both listings cleanly to US
+    // Switching selected address to NYC updates nearest-first order for P2P and US country for vendor products
     await userAddressesService.selectAddress(5, nyAddr.id);
 
-    const usMarketplace = await marketplaceController.browse(
+    const defaultUsMarketplace = await marketplaceController.browse(
       {},
       { user: { id: 5 } },
     );
-    expect(usMarketplace.location?.countryCode).toBe("US");
-    expect(usMarketplace.data.map((d) => d.title)).toEqual([
+    expect(defaultUsMarketplace.location?.countryCode).toBe("US");
+    expect(
+      defaultUsMarketplace.data
+        .filter((d) => !d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual(["NYC Double Stroller", "Bengaluru Baby Crib"]);
+    expect(
+      defaultUsMarketplace.data
+        .filter((d) => d.isFromVendor)
+        .map((d) => d.title),
+    ).toEqual(["NY Glass Bottle Set"]);
+
+    const strictUsMarketplace = await marketplaceController.browse(
+      { strictCountry: true },
+      { user: { id: 5 } },
+    );
+    expect(strictUsMarketplace.data.map((d) => d.title)).toEqual([
       "NYC Double Stroller",
       "NY Glass Bottle Set",
     ]);
@@ -449,7 +481,7 @@ describe("User Multiple Addresses & Country-Based Listing/Product Filtering", ()
 
     // Explicit ?addressId overrides active selection and requires authentication
     const explicitIndiaRes = await marketplaceController.browse(
-      { addressId: chennaiAddr.id },
+      { addressId: chennaiAddr.id, strictCountry: true },
       { user: { id: 5 } },
     );
     expect(explicitIndiaRes.location?.countryCode).toBe("IN");
