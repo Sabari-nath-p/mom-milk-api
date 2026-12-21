@@ -11,8 +11,12 @@ import {
 } from "../../requests/services/geolocation.service";
 import {
   DEFAULT_CURRENCY,
+  countDecimalPlaces,
   currencyFromCountry,
+  getCurrencyDecimals,
   normalizeCountryCode,
+  resolveCurrencyByCode,
+  toDecimalNumber,
   toPublicBrowseLocation,
 } from "../../common/location.util";
 import {
@@ -105,7 +109,7 @@ function productMatchesMarketplaceCategory(
   );
 }
 
-/** Attach poster meta (lastWsConnectedAt, totalListingsCount), isFromVendor, distance, and currency. */
+/** Attach poster meta (lastWsConnectedAt, totalListingsCount), isFromVendor, distance, decimal prices, and currency. */
 function enrichListing(
   listing: any,
   distanceKm?: number | null,
@@ -113,9 +117,24 @@ function enrichListing(
 ) {
   const deserialized = deserializeListingArrays(listing);
   const user = deserialized.user ?? {};
+  const resolvedCurrency =
+    currency ??
+    (deserialized.currencyCode
+      ? {
+          code: deserialized.currencyCode,
+          symbol:
+            deserialized.currencySymbol ??
+            resolveCurrencyByCode(deserialized.currencyCode)?.symbol ??
+            DEFAULT_CURRENCY.symbol,
+        }
+      : DEFAULT_CURRENCY);
 
   return {
     ...deserialized,
+    price: toDecimalNumber(deserialized.price) ?? 0,
+    originPrice: toDecimalNumber(deserialized.originPrice),
+    currencyCode: resolvedCurrency.code,
+    currencySymbol: resolvedCurrency.symbol,
     isFromVendor: false,
     user: {
       ...user,
@@ -124,8 +143,8 @@ function enrichListing(
     },
     // Always include distanceKm; null when no zipcode was queried or coords not found
     distanceKm: distanceKm !== undefined ? distanceKm : null,
-    // Currency based on listing's zipcode country; defaults to USD
-    currency: currency ?? DEFAULT_CURRENCY,
+    // Currency stored on listing or resolved from zipcode country; defaults to USD
+    currency: resolvedCurrency,
   };
 }
 
@@ -148,6 +167,7 @@ function mapVendorProductToListing(
     : (product.stock ?? 0);
 
   const categoryName = extractProductCategory(product.category);
+  const resolvedCurrency = options.currency ?? DEFAULT_CURRENCY;
 
   return {
     id: product.id,
@@ -157,7 +177,9 @@ function mapVendorProductToListing(
     isFromVendor: true,
     title: product.name,
     description: product.description ?? null,
-    price: options.price ?? product.basePrice,
+    price: toDecimalNumber(options.price ?? product.basePrice) ?? 0,
+    currencyCode: resolvedCurrency.code,
+    currencySymbol: resolvedCurrency.symbol,
     quantity: null,
     stock: availableStock,
     hasVariants: Boolean(product.hasVariants),
@@ -333,25 +355,163 @@ export class MarketplaceService {
     };
   }
 
+  private async resolveListingCurrency(
+    userId: number,
+    params: {
+      currency?: string;
+      currencyCode?: string;
+      country?: string;
+      zipDataCountry?: string | null;
+      existingCurrencyCode?: string | null;
+      existingCurrencySymbol?: string | null;
+    },
+  ): Promise<{ symbol: string; code: string }> {
+    const explicitCode = (params.currencyCode ?? params.currency)?.trim();
+    if (explicitCode) {
+      const resolved = resolveCurrencyByCode(explicitCode);
+      if (!resolved) {
+        throw new BadRequestException(
+          `Unsupported currency code "${explicitCode}"`,
+        );
+      }
+      return resolved;
+    }
+
+    if (params.country?.trim()) {
+      return currencyFromCountry(params.country);
+    }
+
+    if (params.zipDataCountry) {
+      return currencyFromCountry(params.zipDataCountry);
+    }
+
+    if (params.existingCurrencyCode) {
+      return {
+        code: params.existingCurrencyCode,
+        symbol:
+          params.existingCurrencySymbol ??
+          resolveCurrencyByCode(params.existingCurrencyCode)?.symbol ??
+          DEFAULT_CURRENCY.symbol,
+      };
+    }
+
+    if (this.prisma.userAddress?.findFirst) {
+      const address = await this.prisma.userAddress.findFirst({
+        where: { userId },
+        orderBy: [
+          { isDefault: "desc" },
+          { updatedAt: "desc" },
+          { createdAt: "desc" },
+        ],
+        select: { country: true, zipcode: true },
+      });
+      if (address) {
+        if (address.country) {
+          return currencyFromCountry(address.country);
+        }
+        if (address.zipcode && this.geoService?.getZipCodeCoordinates) {
+          const addrZip = await this.geoService.getZipCodeCoordinates(
+            address.zipcode,
+            { allowExternalLookup: false },
+          );
+          if (addrZip?.country) {
+            return currencyFromCountry(addrZip.country);
+          }
+        }
+      }
+    }
+
+    return DEFAULT_CURRENCY;
+  }
+
+  private normalizeListingMoney(
+    value: number | undefined,
+    fieldName: string,
+    currencyCode: string,
+  ): string | undefined {
+    if (value === undefined) return undefined;
+    if (!Number.isFinite(value) || value < 0) {
+      throw new BadRequestException(`${fieldName} must be a non-negative number`);
+    }
+    const maxDecimals = getCurrencyDecimals(currencyCode);
+    if (countDecimalPlaces(value) > maxDecimals) {
+      throw new BadRequestException(
+        `${fieldName} supports at most ${maxDecimals} decimal place${maxDecimals === 1 ? "" : "s"} for ${currencyCode}`,
+      );
+    }
+    return value.toFixed(maxDecimals);
+  }
+
+  private storedListingCurrency(listing: {
+    currencyCode?: string | null;
+    currencySymbol?: string | null;
+  }): { symbol: string; code: string } | null {
+    if (!listing?.currencyCode) return null;
+    const code = listing.currencyCode.trim().toUpperCase();
+    if (!code) return null;
+    return {
+      code,
+      symbol:
+        listing.currencySymbol ??
+        resolveCurrencyByCode(code)?.symbol ??
+        DEFAULT_CURRENCY.symbol,
+    };
+  }
+
   async create(userId: number, dto: CreateListingDto) {
-    const { images, materials, colors, boxContains, ...listingData } = dto;
+    const {
+      images,
+      materials,
+      colors,
+      boxContains,
+      currency,
+      currencyCode,
+      country,
+      price,
+      originPrice,
+      ...listingData
+    } = dto;
     const normalizedImages = this.normalizeImagesInput(images);
 
-    // Auto-resolve placeName from ZipCode table if not provided
+    // Resolve placeName and country from ZipCode table in a single lookup
     let placeName = dto.placeName;
-    if (!placeName && dto.zipcode) {
-      const zipData = await this.geoService.getZipCodeCoordinates(dto.zipcode);
-      placeName = zipData?.placeName ?? dto.zipcode;
+    let zipData: {
+      placeName: string;
+      country: string;
+    } | null = null;
+    if (dto.zipcode && (!placeName || (!currency && !currencyCode && !country))) {
+      zipData = await this.geoService.getZipCodeCoordinates(dto.zipcode);
+      if (!placeName) {
+        placeName = zipData?.placeName ?? dto.zipcode;
+      }
     }
 
-    if (listingData.isDonation) {
-      listingData.price = 0;
-    }
+    const resolvedCurrency = await this.resolveListingCurrency(userId, {
+      currency,
+      currencyCode,
+      country,
+      zipDataCountry: zipData?.country,
+    });
+
+    const normalizedPrice = listingData.isDonation
+      ? (0).toFixed(getCurrencyDecimals(resolvedCurrency.code))
+      : this.normalizeListingMoney(price, "price", resolvedCurrency.code);
+    const normalizedOriginPrice = this.normalizeListingMoney(
+      originPrice,
+      "originPrice",
+      resolvedCurrency.code,
+    );
 
     const raw = await this.prisma.marketplaceListing.create({
       data: {
         userId,
         ...listingData,
+        price: normalizedPrice!,
+        ...(normalizedOriginPrice !== undefined && {
+          originPrice: normalizedOriginPrice,
+        }),
+        currencyCode: resolvedCurrency.code,
+        currencySymbol: resolvedCurrency.symbol,
         placeName,
         // Serialize array fields
         ...(materials !== undefined && { materials: JSON.stringify(materials) }),
@@ -393,7 +553,7 @@ export class MarketplaceService {
         );
     }
 
-    return enrichListing(raw);
+    return enrichListing(raw, null, resolvedCurrency);
   }
 
   async update(userId: number, listingId: number, dto: UpdateListingDto) {
@@ -407,21 +567,62 @@ export class MarketplaceService {
       throw new BadRequestException("Sold listings cannot be edited");
     }
 
-    const { images, materials, colors, boxContains, ...listingData } = dto;
+    const {
+      images,
+      materials,
+      colors,
+      boxContains,
+      currency,
+      currencyCode,
+      country,
+      price,
+      originPrice,
+      ...listingData
+    } = dto;
     const normalizedImages = this.normalizeImagesInput(images);
 
-    // Auto-resolve placeName if zipcode is updated and placeName not provided
+    // Auto-resolve placeName and country if zipcode is updated
     let resolvedPlaceName: string | undefined;
-    if (!dto.placeName && dto.zipcode) {
-      const zipData = await this.geoService.getZipCodeCoordinates(dto.zipcode);
-      resolvedPlaceName = zipData?.placeName ?? dto.zipcode;
+    let zipData: { placeName: string; country: string } | null = null;
+    if (dto.zipcode) {
+      zipData = await this.geoService.getZipCodeCoordinates(dto.zipcode);
+      if (!dto.placeName) {
+        resolvedPlaceName = zipData?.placeName ?? dto.zipcode;
+      }
     }
 
+    const resolvedCurrency = await this.resolveListingCurrency(userId, {
+      currency,
+      currencyCode,
+      country,
+      zipDataCountry:
+        dto.zipcode && dto.zipcode !== listing.zipcode
+          ? zipData?.country
+          : null,
+      existingCurrencyCode: listing.currencyCode,
+      existingCurrencySymbol: listing.currencySymbol,
+    });
+
     // Determine final isDonation status to enforce price rules
-    const finalIsDonation = listingData.isDonation !== undefined ? listingData.isDonation : listing.isDonation;
-    if (finalIsDonation) {
-      listingData.price = 0;
-    }
+    const finalIsDonation =
+      listingData.isDonation !== undefined
+        ? listingData.isDonation
+        : listing.isDonation;
+
+    const normalizedPrice = finalIsDonation
+      ? (0).toFixed(getCurrencyDecimals(resolvedCurrency.code))
+      : this.normalizeListingMoney(price, "price", resolvedCurrency.code);
+    const normalizedOriginPrice = this.normalizeListingMoney(
+      originPrice,
+      "originPrice",
+      resolvedCurrency.code,
+    );
+
+    const shouldPersistCurrency =
+      currency !== undefined ||
+      currencyCode !== undefined ||
+      country !== undefined ||
+      Boolean(dto.zipcode && dto.zipcode !== listing.zipcode && zipData?.country);
 
     const imagesUpdate =
       images !== undefined
@@ -437,6 +638,14 @@ export class MarketplaceService {
       where: { id: listingId },
       data: {
         ...listingData,
+        ...(normalizedPrice !== undefined && { price: normalizedPrice }),
+        ...(normalizedOriginPrice !== undefined && {
+          originPrice: normalizedOriginPrice,
+        }),
+        ...(shouldPersistCurrency && {
+          currencyCode: resolvedCurrency.code,
+          currencySymbol: resolvedCurrency.symbol,
+        }),
         ...(resolvedPlaceName !== undefined
           ? { placeName: resolvedPlaceName }
           : {}),
@@ -450,7 +659,7 @@ export class MarketplaceService {
       },
       include: LISTING_INCLUDE,
     });
-    return enrichListing(raw);
+    return enrichListing(raw, null, resolvedCurrency);
   }
 
   async delete(userId: number, listingId: number) {
@@ -709,7 +918,10 @@ export class MarketplaceService {
       listing.zipcode,
       zipData,
     );
-    const currency = currencyFromCountry(zipData?.country);
+    // Prefer currency persisted on listing; fallback to listing zipcode country
+    const currency =
+      this.storedListingCurrency(listing) ??
+      currencyFromCountry(zipData?.country);
 
     return enrichListing(listing, distanceKm, currency);
   }
@@ -1020,7 +1232,9 @@ export class MarketplaceService {
     const enrichedP2P = countryScopedP2P.map((listing) => {
       const distanceKm = computeDist(listing.zipcode);
       const zipData = zipDataMap.get(listing.zipcode ?? "");
-      const currency = currencyFromCountry(zipData?.country);
+      const currency =
+        this.storedListingCurrency(listing) ??
+        currencyFromCountry(zipData?.country);
       return enrichListing(listing, distanceKm, currency);
     });
 
@@ -1114,11 +1328,12 @@ export class MarketplaceService {
       throw new BadRequestException("Removed listings cannot be updated");
     }
 
-    return this.prisma.marketplaceListing.update({
+    const updated = await this.prisma.marketplaceListing.update({
       where: { id: listingId },
       data: { status: dto.status },
       include: LISTING_INCLUDE,
     });
+    return enrichListing(updated);
   }
 
   async getMyListings(userId: number, page = 1, limit = 20) {
@@ -1330,6 +1545,18 @@ export class MarketplaceService {
       country: zipData.country,
       currency: currencyFromCountry(zipData.country),
     };
+  }
+
+  async resolveCurrency(params: {
+    userId?: number | null;
+    addressId?: number;
+    zipcode?: string;
+    pincode?: string;
+    country?: string;
+    latitude?: number;
+    longitude?: number;
+  }) {
+    return this.geoService.resolveCurrencyDetails(params);
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────

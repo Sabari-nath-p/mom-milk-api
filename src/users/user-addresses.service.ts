@@ -10,6 +10,7 @@ import {
 } from "../requests/services/geolocation.service";
 import {
   currencyFromCountry,
+  getCurrencyDecimals,
   normalizeCountryCode,
 } from "../common/location.util";
 import {
@@ -36,13 +37,18 @@ export class UserAddressesService {
     const countryCode =
       resolvedLocation?.countryCode ?? normalizeCountryCode(resolvedCountry);
 
+    const currency = currencyFromCountry(countryCode ?? resolvedCountry);
+
     return {
       ...address,
       country: resolvedCountry,
       pincode: address.zipcode,
       isSelected: Boolean(address.isDefault),
       countryCode,
-      currency: currencyFromCountry(countryCode ?? resolvedCountry),
+      currency,
+      currencyCode: currency.code,
+      currencySymbol: currency.symbol,
+      decimals: getCurrencyDecimals(currency.code),
     };
   }
 

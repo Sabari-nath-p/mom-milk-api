@@ -27,9 +27,12 @@ import {
   ApiBody,
 } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { OptionalJwtAuthGuard } from "../auth/guards/optional-jwt-auth.guard";
 import { UsersService } from "./users.service";
 import { UserAddressesService } from "./user-addresses.service";
 import { UploadsService } from "../uploads/uploads.service";
+import { GeolocationService } from "../requests/services/geolocation.service";
+import { listSupportedCurrencies } from "../common/location.util";
 import { CreateUserDto, UpdateUserDto, UserType } from "./dto/user.dto";
 import {
   CreateUserAddressDto,
@@ -43,7 +46,22 @@ export class UsersController {
     private readonly usersService: UsersService,
     private readonly userAddressesService: UserAddressesService,
     private readonly uploadsService: UploadsService,
+    private readonly geolocationService: GeolocationService,
   ) {}
+
+  private parseOptionalPositiveInt(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return undefined;
+    const intVal = Math.floor(parsed);
+    return intVal > 0 ? intVal : undefined;
+  }
+
+  private parseOptionalFiniteNumber(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === "") return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
 
   @Post()
   @ApiOperation({ summary: "Create a new user (donor, buyer, or admin)" })
@@ -167,6 +185,58 @@ export class UsersController {
   @ApiResponse({ status: 200, description: "Buyer activity retrieved successfully" })
   getBuyerRecentActivity(@Param("id", ParseIntPipe) id: number) {
     return this.usersService.getBuyerRecentActivity(id);
+  }
+
+  // ─── Currency Resolution (Static routes MUST precede :id routes) ────────
+
+  @Get("currencies")
+  @ApiOperation({
+    summary:
+      "List supported country-to-currency mappings with decimal precision metadata",
+  })
+  listSupportedCurrencies() {
+    return {
+      data: listSupportedCurrencies(),
+    };
+  }
+
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
+  @Get("currency")
+  @ApiOperation({
+    summary:
+      "Get currency symbol, ISO code, and decimal precision matching the user's country (explicit country, zipcode/pincode, lat/lon via OSM, addressId, or authenticated selected address)",
+  })
+  @ApiQuery({ name: "country", required: false, example: "India" })
+  @ApiQuery({ name: "zipcode", required: false, example: "600001" })
+  @ApiQuery({ name: "pincode", required: false, example: "600001" })
+  @ApiQuery({ name: "addressId", required: false, type: Number })
+  @ApiQuery({ name: "latitude", required: false, type: Number })
+  @ApiQuery({ name: "longitude", required: false, type: Number })
+  @ApiQuery({ name: "lat", required: false, type: Number })
+  @ApiQuery({ name: "lng", required: false, type: Number })
+  @ApiQuery({ name: "lon", required: false, type: Number })
+  getCurrency(
+    @Query("country") country?: string,
+    @Query("zipcode") zipcode?: string,
+    @Query("pincode") pincode?: string,
+    @Query("addressId") addressId?: string,
+    @Query("latitude") latitude?: string,
+    @Query("longitude") longitude?: string,
+    @Query("lat") lat?: string,
+    @Query("lng") lng?: string,
+    @Query("lon") lon?: string,
+    @Request() req?: any,
+  ) {
+    return this.geolocationService.resolveCurrencyDetails({
+      userId: req?.user?.id ?? null,
+      addressId: this.parseOptionalPositiveInt(addressId),
+      country,
+      zipcode,
+      pincode,
+      latitude: this.parseOptionalFiniteNumber(latitude ?? lat),
+      longitude: this.parseOptionalFiniteNumber(longitude ?? lng ?? lon),
+    });
   }
 
   // ─── User Multiple Addresses (Static routes MUST precede :id routes) ─────

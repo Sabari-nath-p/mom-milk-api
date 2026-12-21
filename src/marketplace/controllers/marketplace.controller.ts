@@ -70,18 +70,60 @@ export class MarketplaceController {
     return this.marketplaceService.browse(query, req?.user?.id ?? null);
   }
 
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiBearerAuth()
   @Get("currency")
   @ApiOperation({
     summary:
-      "Get currency symbol & code for a given zipcode (based on country in ZipCode table)",
+      "Get currency symbol, code, and decimal precision matching country/zipcode/pincode/coordinates or selected address",
   })
   @ApiQuery({
     name: "zipcode",
-    required: true,
+    required: false,
     description: "Zipcode to resolve currency for (e.g. 600001 → INR ₹)",
   })
-  getCurrency(@Query("zipcode") zipcode: string) {
-    return this.marketplaceService.getCurrencyByZipcode(zipcode ?? "");
+  @ApiQuery({ name: "pincode", required: false })
+  @ApiQuery({ name: "country", required: false, example: "India" })
+  @ApiQuery({ name: "addressId", required: false, type: Number })
+  @ApiQuery({ name: "latitude", required: false, type: Number })
+  @ApiQuery({ name: "longitude", required: false, type: Number })
+  @ApiQuery({ name: "lat", required: false, type: Number })
+  @ApiQuery({ name: "lng", required: false, type: Number })
+  @ApiQuery({ name: "lon", required: false, type: Number })
+  getCurrency(
+    @Query("zipcode") zipcode?: string,
+    @Query("pincode") pincode?: string,
+    @Query("country") country?: string,
+    @Query("addressId") addressId?: string,
+    @Query("latitude") latitude?: string,
+    @Query("longitude") longitude?: string,
+    @Query("lat") lat?: string,
+    @Query("lng") lng?: string,
+    @Query("lon") lon?: string,
+    @Request() req?: any,
+  ) {
+    if (
+      zipcode &&
+      !pincode &&
+      !country &&
+      !addressId &&
+      !latitude &&
+      !longitude &&
+      !lat &&
+      !lng &&
+      !lon
+    ) {
+      return this.marketplaceService.getCurrencyByZipcode(zipcode);
+    }
+    return this.marketplaceService.resolveCurrency({
+      userId: req?.user?.id ?? null,
+      addressId: this.parseOptionalPositiveInt(addressId),
+      zipcode,
+      pincode,
+      country,
+      latitude: this.parseOptionalFiniteNumber(latitude ?? lat),
+      longitude: this.parseOptionalFiniteNumber(longitude ?? lng ?? lon),
+    });
   }
 
   @UseGuards(OptionalJwtAuthGuard)

@@ -15,6 +15,7 @@ import { ConfigService } from "@nestjs/config";
 import {
   CurrencyDescriptor,
   currencyFromCountry,
+  getCurrencyDecimals,
   normalizeCountryCode,
 } from "../../common/location.util";
 
@@ -570,6 +571,52 @@ export class GeolocationService {
       longitude: null,
       placeName: null,
       currency: currencyFromCountry(countryCode ?? explicitCountry),
+    };
+  }
+
+  /**
+   * Resolve currency symbol, code, and decimal precision matching the user's country
+   * (via explicit country, zipcode/pincode, OSM lat/lon, addressId, or selected user address).
+   */
+  async resolveCurrencyDetails(params: {
+    userId?: number | null;
+    addressId?: number;
+    zipcode?: string;
+    pincode?: string;
+    country?: string;
+    latitude?: number;
+    longitude?: number;
+  }): Promise<{
+    found: boolean;
+    source: ResolvedBrowseLocation["source"];
+    addressId: number | null;
+    zipcode: string | null;
+    country: string | null;
+    countryCode: string | null;
+    state: string | null;
+    currency: CurrencyDescriptor;
+    currencyCode: string;
+    currencySymbol: string;
+    decimals: number;
+  }> {
+    const location = await this.resolveBrowseLocation(params);
+    const currency = currencyFromCountry(
+      location.countryCode ?? location.country,
+    );
+    const found = Boolean(location.countryCode || location.country);
+
+    return {
+      found,
+      source: location.source,
+      addressId: location.addressId,
+      zipcode: location.zipcode,
+      country: location.country,
+      countryCode: location.countryCode,
+      state: location.state,
+      currency,
+      currencyCode: currency.code,
+      currencySymbol: currency.symbol,
+      decimals: getCurrencyDecimals(currency.code),
     };
   }
 

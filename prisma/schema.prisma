@@ -749,17 +749,19 @@ model MarketplaceListing {
   userId      Int
   user        User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  title       String
-  description String?                  @db.Text
-  price       Float
-  quantity    Float?                   // in mls (for milk or similar)
-  category    MarketplaceCategory
-  condition   MarketplaceCondition
-  zipcode     String                   // seller location for geo filtering
-  placeName   String?                  // human-readable location
+  title          String
+  description    String?                  @db.Text
+  price          Decimal                  @db.Decimal(12, 3)
+  currencyCode   String                   @default("USD") @db.VarChar(3)
+  currencySymbol String                   @default("$") @db.VarChar(10)
+  quantity       Float?                   // in mls (for milk or similar)
+  category       MarketplaceCategory
+  condition      MarketplaceCondition
+  zipcode        String                   // seller location for geo filtering
+  placeName      String?                  // human-readable location
 
   // Optional product detail fields
-  originPrice Float?                   // original/retail price
+  originPrice    Decimal?                 @db.Decimal(12, 3) // original/retail price
   purchasedOn DateTime?                // date item was originally purchased
   brand       String?                  // brand name
   materials   String?                  // JSON array of strings e.g. '["Wood","Cotton"]'
@@ -781,6 +783,7 @@ model MarketplaceListing {
 
   @@index([userId])
   @@index([zipcode])
+  @@index([currencyCode])
   @@index([category])
   @@index([status])
   @@map("marketplace_listings")

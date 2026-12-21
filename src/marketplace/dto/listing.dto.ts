@@ -12,6 +12,7 @@ import {
   IsDateString,
   Min,
   Max,
+  MaxLength,
 } from "class-validator";
 import { Transform, Type } from "class-transformer";
 import {
@@ -44,6 +45,32 @@ export class MarketplaceImageDto {
   sortOrder?: number;
 }
 
+const decimalTransform = ({ value }: { value: unknown }) => {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return NaN;
+    const parsed = Number(trimmed);
+    return Number.isNaN(parsed) ? value : parsed;
+  }
+  return value;
+};
+
+const optionalDecimalTransform = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isNaN(parsed) ? value : parsed;
+  }
+  return value;
+};
+
+const trimUpperOptional = ({ value }: { value: unknown }) => {
+  if (value === "" || value === null || value === undefined) return undefined;
+  return typeof value === "string" ? value.trim().toUpperCase() || undefined : value;
+};
+
 // ─── Create / Update ──────────────────────────────────────────────────────────
 
 export class CreateListingDto {
@@ -58,15 +85,49 @@ export class CreateListingDto {
   @IsString()
   description?: string;
 
-  @ApiProperty({ example: 1500 })
-  @Type(() => Number)
-  @IsNumber()
+  @ApiProperty({
+    example: 1499.99,
+    description: "Listing price (supports decimal values up to currency precision)",
+  })
+  @Transform(decimalTransform)
+  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 3 })
+  @Min(0)
   price: number;
+
+  @ApiPropertyOptional({
+    example: "INR",
+    description:
+      "ISO 4217 currency code (optional — auto-resolved from country/zipcode/selected address if omitted)",
+  })
+  @IsOptional()
+  @Transform(trimUpperOptional)
+  @IsString()
+  @MaxLength(3)
+  currency?: string;
+
+  @ApiPropertyOptional({
+    example: "INR",
+    description: "Alias for currency (ISO 4217 currency code)",
+  })
+  @IsOptional()
+  @Transform(trimUpperOptional)
+  @IsString()
+  @MaxLength(3)
+  currencyCode?: string;
+
+  @ApiPropertyOptional({
+    example: "India",
+    description: "Optional seller country used to resolve matching currency",
+  })
+  @IsOptional()
+  @IsString()
+  country?: string;
 
   @ApiPropertyOptional({ example: 500, description: "Quantity in mls (e.g. for milk)" })
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
+  @Transform(optionalDecimalTransform)
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
   quantity?: number;
 
   @ApiProperty({ enum: MarketplaceCategory })
@@ -111,10 +172,14 @@ export class CreateListingDto {
 
   // ─── Optional product detail fields ────────────────────────────────────────
 
-  @ApiPropertyOptional({ example: 2999, description: "Original / retail price" })
+  @ApiPropertyOptional({
+    example: 2999.5,
+    description: "Original / retail price (supports decimal values up to currency precision)",
+  })
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
+  @Transform(optionalDecimalTransform)
+  @IsNumber({ allowNaN: false, allowInfinity: false, maxDecimalPlaces: 3 })
+  @Min(0)
   originPrice?: number;
 
   @ApiPropertyOptional({

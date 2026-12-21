@@ -1,11 +1,23 @@
-import { Injectable, BadRequestException, NotFoundException } from "@nestjs/common";
+import { Injectable, BadRequestException, NotFoundException, Optional } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateUserDto, UpdateUserDto, UserType } from "./dto/user.dto";
 import { RequestStatus, MarketplaceListingStatus } from "@prisma/client";
+import { GeolocationService } from "../requests/services/geolocation.service";
+import {
+  DEFAULT_CURRENCY,
+  currencyFromCountry,
+  getCurrencyDecimals,
+  normalizeCountryCode,
+  resolveCurrencyByCode,
+  toDecimalNumber,
+} from "../common/location.util";
 
 @Injectable()
 export class UsersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private geoService?: GeolocationService,
+  ) {}
 
   async create(createUserDto: CreateUserDto) {
     // Validate donor-specific fields if user type is DONOR
@@ -94,7 +106,46 @@ export class UsersService {
       throw new NotFoundException("User not found");
     }
 
-    return user;
+    const zipInfo =
+      user.zipcode && this.geoService?.resolveZipLocation
+        ? await this.geoService.resolveZipLocation(user.zipcode, {
+            allowExternalLookup: false,
+          })
+        : null;
+    const country = zipInfo?.country ?? null;
+    const countryCode = zipInfo?.countryCode ?? normalizeCountryCode(country);
+    const userCurrency = currencyFromCountry(countryCode ?? country);
+
+    return {
+      ...user,
+      country,
+      countryCode,
+      currency: userCurrency,
+      currencyCode: userCurrency.code,
+      currencySymbol: userCurrency.symbol,
+      currencyDecimals: getCurrencyDecimals(userCurrency.code),
+      marketplaceListings: (user.marketplaceListings ?? []).map(
+        (listing: any) => {
+          const listingCurrency = listing.currencyCode
+            ? {
+                code: listing.currencyCode,
+                symbol:
+                  listing.currencySymbol ??
+                  resolveCurrencyByCode(listing.currencyCode)?.symbol ??
+                  DEFAULT_CURRENCY.symbol,
+              }
+            : userCurrency;
+          return {
+            ...listing,
+            price: toDecimalNumber(listing.price) ?? 0,
+            originPrice: toDecimalNumber(listing.originPrice),
+            currencyCode: listingCurrency.code,
+            currencySymbol: listingCurrency.symbol,
+            currency: listingCurrency,
+          };
+        },
+      ),
+    };
   }
 
   async findByUserType(userType: UserType) {
