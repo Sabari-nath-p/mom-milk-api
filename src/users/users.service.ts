@@ -3,6 +3,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CreateUserDto, UpdateUserDto, UserType } from "./dto/user.dto";
 import { RequestStatus, MarketplaceListingStatus } from "@prisma/client";
 import { GeolocationService } from "../requests/services/geolocation.service";
+import { NotificationsService } from "../notifications/notifications.service";
 import {
   DEFAULT_CURRENCY,
   currencyFromCountry,
@@ -17,6 +18,7 @@ export class UsersService {
   constructor(
     private prisma: PrismaService,
     @Optional() private geoService?: GeolocationService,
+    @Optional() private notificationsService?: NotificationsService,
   ) {}
 
   async create(createUserDto: CreateUserDto) {
@@ -40,9 +42,23 @@ export class UsersService {
       userData.babyDeliveryDate = new Date(userData.babyDeliveryDate);
     }
 
-    return this.prisma.user.create({
+    const createdUser = await this.prisma.user.create({
       data: userData,
     });
+
+    if (createdUser.userType === UserType.DONOR) {
+      this.notificationsService
+        ?.notifyNearbyUsersOfNewDonor(
+          createdUser.id,
+          createdUser.name,
+          createdUser.zipcode,
+        )
+        .catch((err) =>
+          console.error("Error notifying nearby users of new donor:", err),
+        );
+    }
+
+    return createdUser;
   }
 
   async findAll() {
